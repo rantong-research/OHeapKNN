@@ -1,0 +1,7 @@
+/dealer
+*.bin
+READY
+private/
+__pycache__/
+*.pyc
+*.csv

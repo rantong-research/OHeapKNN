@@ -33,7 +33,7 @@ We design a novel **oblivious heap** to hide access patterns and propose the OH-
 
 ### 3️⃣ Correctness and Formal Security
 
-The paper establishes correctness for PPHS, STDS, SPV, and OHeapKNNC, and proves security under the real/ideal-world paradigm and the UC framework for a semi-honest, non-colluding two-server setting. PPHS leaks access patterns by design; STDS hides them with a fixed schedule.
+The paper establishes correctness for PPHS, STDS, SPV, and OHeapKNNC, and analyzes security in the stand-alone, semi-honest model. PPHS leaks access patterns by design; STDS hides them with a fixed schedule.
 
 ### 4️⃣ Extensive Experimental Evaluation
 
@@ -52,7 +52,8 @@ Key comparisons:
 ## ✅ Correctness and Security
 
 - **Correctness:** the paper proves correctness of PPHS, STDS, SPV, and the full OHeapKNNC protocol, including deterministic distance and voting tie handling.
-- **Security:** formal analysis under the real/ideal-world paradigm and the UC framework, for a semi-honest adversary corrupting at most one of two non-colluding servers.
+- **Security model:** the proof uses stand-alone simulation in the real/ideal paradigm and modular sequential composition. A static, semi-honest adversary may corrupt at most one of the two non-colluding servers. Data owners and the query user are honest.
+- **Preprocessing assumption:** an ideal functionality privately supplies each server with its share of fresh, input-independent correlated randomness for every secure comparison and multiplication.
 - **Leakage:** PPHS intentionally reveals comparison outcomes and partial distance ordering; STDS hides access patterns with a fixed, data-independent schedule.
 
 ---
@@ -70,7 +71,7 @@ Key comparisons:
 | Baselines | SecKNN, PSKC, Kona, heap-based scheme, Scikit-learn |
 | Metrics | Communication rounds, communication size, runtime in LAN and WAN |
 
-The datasets range from 150 samples with 4 attributes (Iris) to 14,980 samples with 14 attributes (EEG). The implementation uses a 64-bit ring and FSS-based comparison with an AES-128 counter-mode PRG; each party is simulated by a separate thread. Reported runtime and communication overhead are measured during the online phase.
+The datasets range from 150 samples with 4 attributes (Iris) to 14,980 samples with 14 attributes (EEG). The implementation uses a 64-bit ring and FSS-based comparison with an AES-128 counter-mode PRG. Each party is simulated by a separate thread. The results below cover the online phase with fixed test inputs for preprocessing.
 
 ### Main Results
 
@@ -141,16 +142,32 @@ This repository includes three implementations:
   → Implementation of OHeapKNN with **parallel-path heap update**, improving efficiency via level-wise batched operations.
 - `OHeapKNN.cpp`
   → Full **oblivious heap-based implementation** of OHeapKNN, providing access-pattern hiding and stronger security guarantees.
+- [`preprocessing/`](preprocessing/README.md)
+  → Standalone trusted-dealer benchmark for Beaver triples and an optional random square-pair generator.
 - `figures/`
   → Experimental figures included in this README.
 
 ---
 
+## Offline preprocessing benchmark
+
+Run the following commands from the repository root on a little-endian Linux host with a C++17 compiler, GNU Make, OpenSSL development headers and Python 3.8 or later. This benchmark runs independently of Garnet.
+
+```sh
+cd preprocessing
+make test
+python3 benchmark.py --repeat 3 > beaver-by-stage.csv
+```
+
+A trusted offline dealer generates fresh additive shares over the integers modulo `2^64` for both servers. The driver measures generation time for the triples needed by STDS selection, full bitonic selection and voting. It reports uncompressed share sizes separately. The timer excludes storage and network delivery.
+
+The [benchmark instructions](preprocessing/README.md) describe the workload counts and optional square-pair generator. The module does not include DCF key generation or the two-party Paillier protocol. The online programs do not load the dealer's output.
+
+---
+
 ## 🔗 Dependencies
 
-This project is developed based on the **Garnet framework**:
-
-👉 https://github.com/FudanMPL/Garnet
+The online benchmark uses the **[Garnet framework](https://github.com/FudanMPL/Garnet)**.
 
 Please refer to the original Garnet repository for:
 - environment setup
@@ -159,7 +176,7 @@ Please refer to the original Garnet repository for:
 
 ---
 
-## ▶️ How to Run
+## ▶️ How to Run the Online Benchmark
 
 This section describes a complete Iris run from a fresh Garnet checkout. The three protocol sources must be placed inside the Garnet tree because they include Garnet headers such as `../Networking/Player.h`.
 
@@ -240,7 +257,7 @@ File contents:
 - No header rows; values are whitespace-separated.
 - Normalize or scale features to integers before writing the files.
 
-### 5. Generate the FSS keys
+### 5. Generate test FSS keys for the online benchmark
 
 From the Garnet root:
 
@@ -268,9 +285,9 @@ cp Player-Data/k0 Player-Data/k1 \
    Player-Data/2-fss/
 ```
 
-`./knn-party-offline.x` may print `Knn-meta file Not Exist!` because its default dataset is `chronic`. The FSS keys are generated before the triple-generation stage, so this message does not prevent OHeapKNN from running. The `gen_fake_dcf()` implementation in `Machines/knn-party-offline.cpp` is the same as the one in `OHeapKNN.cpp` except for the output directory, so copying the keys is sufficient.
+`./knn-party-offline.x` may print `Knn-meta file Not Exist!` because its default dataset is `chronic`. The FSS keys are generated before the triple-generation stage, so this message does not prevent OHeapKNN from running. The `gen_fake_dcf()` implementation in `Machines/knn-party-offline.cpp` is the same as the one in `OHeapKNN.cpp` except for the output directory, so copying the keys is sufficient for this benchmark.
 
-The current OHeapKNN code does not read the `...-Triples` files generated by the offline program. If you also need those triples for another scheme, set `dataset_name` and the `Knn-Data` path in `Machines/knn-party-offline.cpp` to `iris` / `knn-1` and rerun it.
+Use only test data with this benchmark. `OHeapKNN.cpp` reuses a test FSS key pair and mask and uses zero-valued triples and square pairs. It does not load Garnet’s `...-Triples` files. Secure execution requires fresh preprocessing material for each operation.
 
 ### 6. Generate SSL certificates
 
@@ -353,7 +370,7 @@ To run another dataset, update `dir` and `dataset_name_list` in all three `.cpp`
 
 - `Knn-meta file Not Exist!`: the dataset is missing, or `knn-party-offline.cpp` still points to `chronic`. Check the path.
 - `Player-Data/2-fss/r0` is missing: copy the keys as shown in step 5.
-- `Makefile` not found: run the commands from the Garnet root, not from this repository root.
+- `Makefile` not found: use the Garnet root for the online programs and the `preprocessing/` directory for the standalone dealer.
 - `tc: command not found` or permission errors: install `iproute2` and run `LAN.sh` / `WAN.sh` with `sudo`.
 - `Address already in use`: change `-pn 10000` in `KNN-experiment.sh` and keep the `tc` filters in `LAN.sh` / `WAN.sh` consistent.
 

@@ -1,169 +1,111 @@
 # OHeapKNN: Oblivious Heap-Enhanced Privacy-Preserving K-Nearest Neighbors Classification Over Outsourced Data
 
-> 🚧 **Note**
-> The code is still under active development and may be further refined in future updates.
+**OHeapKNN** is a two-server protocol for privacy-preserving `k`-nearest neighbors classification over outsourced data. The servers use additive secret sharing (ASS) for the dataset and query. They run Secure Squared Euclidean Distance (SSED), select the `k` nearest records, and perform a plurality vote. In the protocol, only the query user reconstructs the predicted label.
 
----
+This repository contains C++ research prototypes for OHeapKNN, its parallel-path variant, and a sequential heap baseline. See [Code structure](#code-structure) for the scope of the prototypes and [How to run](#how-to-run) for an Iris example.
 
-## 📖 Introduction
+## Top-k selection
 
-This repository provides the implementation of **OHeapKNN**, a privacy-preserving **K-Nearest Neighbors (KNN)** classification framework designed for outsourced data scenarios.
+For `n` training records and `k` neighbors, the two proposed variants differ in how they select records.
 
-OHeapKNN follows a two-server, semi-honest, non-colluding setting. It combines additive secret sharing (ASS), function secret sharing (FSS), and a novel **oblivious heap (OH)** to protect the dataset, the query, and the access patterns during classification.
+| Variant | Selection protocol | Selection rounds | Access patterns |
+|---|---|---|---|
+| OHeapKNN<sub>b</sub> | Parallel-Path Heap Sift-Down (PPHS) | `O(n + log k)`, down from `O(n log k)` for sequential heap updates | Reveals ordered comparison outcomes and the corresponding node indices during heap construction and updates |
+| OHeapKNN | Secure Top-k Distance Selection (STDS) | `O(n + log k)`, down from `O(nk)` for a sequential sweep per insertion | Uses a fixed CompareSwap schedule determined by public `n` and `k` |
 
----
+STDS performs `nk` CompareSwap operations. It batches operations on disjoint nodes and overlaps successive insertions while preserving the order of operations at each node. This removes the linear dependence on `k` from the **round complexity of selection**. Secure Plurality Voting (SPV) still requires `O(k)` rounds.
 
-## 🔑 Key Contributions
+## Correctness and security
 
-The main contributions of this work are summarized as follows:
+### Ties and plaintext references
 
-### 1️⃣ Efficient Nearest Neighbors Selection Protocol
+Each variant has its own deterministic sequential plaintext reference.
 
-We propose a general protocol, **PPHS**, that satisfies the basic security goals by adopting a **parallel-path update strategy** inspired by heap-based designs.
+- **PPHS** builds a max-heap from the first `k` records using bottom-up sift-down. When both children have the same distance, it prefers the left child. It processes the remaining records in input order.
+- **STDS** starts with `k` dummy entries whose distances exceed all valid distances. It inserts all `n` records in input order, visiting each child in increasing heap-index order. CompareSwap leaves equal-distance records in place.
+- **Voting** processes labels in ascending final heap-index order. When several labels have the highest frequency, the first such label wins.
 
-- Reduces the communication rounds of top-k distance selection from **O(n log k)** to **O(n + log k)**.
+A tie at the selection boundary can lead the variants to retain different records and predict different labels. In the paper's 265,236 synthetic cases with ties at that boundary, the plaintext implementation of each variant matched its own sequential reference in both heap-ordered record IDs and predicted labels.
 
-### 2️⃣ Oblivious Heap Design
+### Security model
 
-We design a novel **oblivious heap** to hide access patterns and propose the OH-enhanced **STDS** protocol.
+The paper proves security in the **stand-alone semi-honest model** under the real/ideal world paradigm. A static adversary may corrupt at most one of two non-colluding cloud servers. Data owners and the query user are honest. Given the corrupted server's input, prescribed output and permitted leakage, a simulator generates a view that is computationally indistinguishable from the real view jointly with the protocol outputs.
 
-- Enables **OH-enhanced OHeapKNN**.
-- Reduces the communication rounds of top-k distance selection from **O(nk)** to **O(n + log k)**.
-- Uses a fixed, data-independent CompareSwap schedule, so the execution trace does not depend on the input.
+The proof assumes ideal preprocessing for comparisons based on function secret sharing (FSS) and multiplication using Beaver triples. Each operation uses fresh, input-independent correlated randomness. The batched primitives are assumed to securely realize their vector functionalities with fresh, independent additive sharings of scalar outputs. Each batch constitutes one vectorized invocation, and the proof applies modular sequential composition across batches.
 
-### 3️⃣ Correctness and Formal Security
+The classification theorem covers OHeapKNN with STDS, whose selection schedule depends only on public parameters. The separate PPHS proof accounts for the comparison outcomes and node indices disclosed by that variant.
 
-The paper establishes correctness for PPHS, STDS, SPV, and OHeapKNNC, and proves security under the real/ideal-world paradigm and the UC framework for a semi-honest, non-colluding two-server setting. PPHS leaks access patterns by design; STDS hides them with a fixed schedule.
-
-### 4️⃣ Extensive Experimental Evaluation
-
-Experiments on six real-world UCI datasets show that OHeapKNN outperforms SecKNN and PSKC by **1.12×–136.75×** in runtime and **1.62×–115.74×** in communication rounds. The advantage grows with `k`, because OHeapKNN requires `O(n + log k)` rounds instead of `O(nk)`.
-
-Key comparisons:
-
-- **OHeapKNN vs. SecKNN:** **1.17×–53.55×** runtime speedup and **1.62×–46.29×** fewer communication rounds.
-- **OHeapKNN vs. PSKC:** **1.12×–136.75×** runtime speedup and **4.11×–115.74×** fewer communication rounds.
-- **OHeapKNN_b vs. heap-based:** **1.02×–2.57×** runtime speedup and **1.03×–2.69×** fewer communication rounds.
-- **Accuracy:** OHeapKNN_b and OHeapKNN match the Scikit-learn baseline on all evaluated datasets.
-- **Kona comparison:** Kona is faster for small `k`, while OHeapKNN's `O(n + log k)` rounds become advantageous for large `k`.
-
----
-
-## ✅ Correctness and Security
-
-- **Correctness:** the paper proves correctness of PPHS, STDS, SPV, and the full OHeapKNNC protocol, including deterministic distance and voting tie handling.
-- **Security:** formal analysis under the real/ideal-world paradigm and the UC framework, for a semi-honest adversary corrupting at most one of two non-colluding servers.
-- **Leakage:** PPHS intentionally reveals comparison outcomes and partial distance ordering; STDS hides access patterns with a fixed, data-independent schedule.
-
----
-
-## 📊 Experimental Evaluation
+## Experimental evaluation
 
 ### Setup
 
-| Item | Configuration |
+| Item | Configuration reported in the paper |
 |---|---|
 | Platform | Linux virtual machine, 8 vCPUs, Intel Core i5-12400F, 8 GB RAM |
 | Libraries | GMP and Garnet (built on MP-SPDZ) |
-| Network | LAN: 1024 Mbps, `< 1 ms` RTT; WAN: 40 Mbps, 40 ms RTT |
-| Datasets | Iris, Glass Identification, Libras Movement, Breast Cancer, Spambase, EEG Eye State |
-| Baselines | SecKNN, PSKC, Kona, heap-based scheme, Scikit-learn |
-| Metrics | Communication rounds, communication size, runtime in LAN and WAN |
+| Arithmetic and comparisons | 64-bit ring, FSS comparisons with an AES-128 counter-mode pseudorandom generator |
+| LAN | 1,024 Mbps, RTT below 1 ms |
+| WAN | 40 Mbps, 40 ms RTT |
+| UCI datasets | Iris, Glass Identification, Libras Movement, Breast Cancer, Spambase, EEG Eye State |
+| Accuracy baseline | Scikit-learn |
+| Performance baselines | SecKNN, PSKC, Kona, sequential heap selection, BitonicKNN |
 
-The datasets range from 150 samples with 4 attributes (Iris) to 14,980 samples with 14 attributes (EEG). The implementation uses a 64-bit ring and FSS-based comparison with an AES-128 counter-mode PRG; each party is simulated by a separate thread. Reported runtime and communication overhead are measured during the online phase.
+The accuracy experiments use an 80/20 train/test split and `k = 5`. Both variants match Scikit-learn's aggregate accuracy on each of the six datasets. The full-dataset performance experiments hold out one randomly chosen query per dataset and use the remaining records for training. For online classification, the experiments replace PSKC’s original comparison protocol with the FSS-based protocol used in OHeapKNN.
 
-### Main Results
+### Online classification results
 
-| Comparison | Runtime speedup (LAN/WAN) | Communication-round reduction |
-|---|---|---|
-| OHeapKNN vs. SecKNN | 1.17×–53.55× | 1.62×–46.29× |
-| OHeapKNN vs. PSKC | 1.12×–136.75× | 4.11×–115.74× |
-| OHeapKNN_b vs. heap-based | 1.02×–2.57× | 1.03×–2.69× |
+Across the reported comparisons with SecKNN and PSKC, OHeapKNN achieves **1.12×–136.75× online runtime speedups** and **1.62×–163.91× reductions in communication rounds**. Each factor below is the baseline value divided by the corresponding value for the proposed variant.
 
-The ranges span the reported LAN and WAN results.
+| Comparison | LAN speedup | WAN speedup | Round reduction factor |
+|---|---:|---:|---:|
+| OHeapKNN vs. SecKNN | 1.17×–1.69× | 1.54×–53.70× | 1.62×–65.54× |
+| OHeapKNN vs. PSKC | 1.12×–2.35× | 4.04×–136.75× | 4.11×–163.91× |
+| OHeapKNN<sub>b</sub> vs. sequential heap | 1.02×–2.37× | 1.03×–2.57× | 1.03×–2.69× |
 
-Additional observations from the evaluation:
+At `k = 10` and `k = 20`, OHeapKNN transmits less data than PSKC in 8 of the 12 dataset/parameter combinations and up to 5.35% more data than SecKNN.
 
-- **Accuracy:** both OHeapKNN_b and OHeapKNN achieve the same accuracy as Scikit-learn on all six datasets (e.g., 96.67% on Iris and 95.99% on EEG at `k = 5`).
-- **Communication size:** OHeapKNN reduces communication size by 1.01×–1.28× compared with PSKC. It is about 1%–5% larger than SecKNN because the oblivious-heap design performs additional secure comparisons, while OHeapKNN_b is slightly smaller than the heap-based scheme.
-- **Kona tradeoff:** on EEG with `n = 1000`, Kona is faster in LAN and for the tested `k ≤ 300` in WAN. At `k = 500`, OHeapKNN achieves a 1.29× WAN speedup with fewer rounds (7028 vs. 10,497), although it transmits more data (42.148 MB vs. 33.022 MB). At `n = 10000` and `k = 10`, Kona needs 301 rounds versus 60,026 for OHeapKNN, with WAN runtimes of 16.20 s versus 1292.16 s. Kona's `O(k log n)` rounds favor small `k`, whereas OHeapKNN's `O(n + log k)` rounds favor large `k`.
+### Tradeoffs on EEG Eye State
 
-### Figures
+**Kona.** With `n = 1,000`, Kona is faster at every tested `k` in the LAN and at the tested values up to 300 in the WAN. OHeapKNN is faster in the WAN at `k = 400` and `500`, with a 1.29× speedup over Kona at `k = 500`. In a separate WAN experiment with `n = 10,000` and `k = 10`, Kona takes 16.20 s and OHeapKNN takes 1,292.16 s.
 
-**Runtime under varying RTT (LAN to 80 ms).**
+**BitonicKNN.** This baseline replaces STDS with a full bitonic sorting network and retains the same distance computation, CompareSwap, and voting protocols. With `n = 1,000`, OHeapKNN is faster in the LAN at `k = 5, 10, 20`. BitonicKNN is faster in the LAN at every tested `k ≥ 50` and in the WAN at every tested `k`. At `k = 500`, STDS schedules 500,000 comparisons in 3,013 batches. The bitonic network padded to 1,024 inputs uses 28,160 comparators in 55 layers.
 
-![Runtime under varying RTT](figures/fig_runtime_vs_rtt.png)
+**Network latency.** The RTT experiment uses `n = 1,000`, `k = 20` and a fixed bandwidth of 1,024 Mbps. It includes a reference LAN measurement and RTTs from 1 to 80 ms.
 
-**Communication rounds versus the number of nearest neighbors `k`.**
+![Online runtime on EEG for the two proposed variants, sequential heap, SecKNN and PSKC as RTT increases](figures/fig_runtime_vs_rtt.png)
 
-![Communication rounds versus k](figures/fig_comm_rounds_vs_k.png)
+### Offline preprocessing
 
-**Runtime versus `k` on the EEG dataset in LAN and WAN.**
+The online measurements include schedule generation and exclude cryptographic preprocessing. For fixed `n` and `k`, the STDS schedule can be reused. Random pairs, distributed comparison function (DCF) keys and masks, and Beaver triples are single-use.
 
-![Runtime versus k on EEG](figures/fig_runtime_vs_k_eeg.png)
+For `m` features, squared distance computation requires `nm` fresh random pairs per query. The paper reports a Paillier-based random-pair benchmark with a 2,048-bit modulus and separate measurements of DCF and Beaver-triple generation by a trusted dealer. The dealer timings exclude storage and delivery. At `n = 10,000` and `k = 10`, DCF key generation takes 7.284 s for STDS and 61.403 s for bitonic sorting, an 8.43× speedup. At `n = 1,000` and `k = 500`, the same step takes 36.881 s for STDS and 1.990 s for bitonic sorting.
 
-**Communication size versus `k`.**
+## Discussion and extensions
 
-![Communication size versus k](figures/fig_comm_size_vs_k.png)
+The paper outlines two further selection optimizations. When `n` is much larger than `k`, servers can process segments in parallel and merge their heaps. When `k/n` is large and `k < n`, servers can overlap heap construction with subsequent insertions. Both preserve the multiset of selected distances, although ties can affect predictions. Evaluating these optimizations and extending the security model to malicious adversaries are future work.
 
----
+## Code structure
 
-## 🧩 Versions
+| File | Purpose |
+|---|---|
+| [OHeapKNN.cpp](OHeapKNN.cpp) | Oblivious heap selection with the STDS pipeline |
+| [OHeapKNN_b.cpp](OHeapKNN_b.cpp) | Parallel-path selection with PPHS |
+| [Heap_based.cpp](Heap_based.cpp) | Sequential heap baseline |
+| [KNN-experiment.sh](KNN-experiment.sh) | Builds the selected targets, launches two local parties, and collects their logs |
 
-This repository includes three implementations:
+**Prototype scope.** The example programs use test values for random pairs and multiplication triples. Party 1 reconstructs predictions to measure accuracy. The paper's security guarantees apply to the specified protocols with fresh preprocessing and reconstruction by the query user. Use public or synthetic data for these examples.
 
-- **Heap-based**
-  → Sequential heap update (baseline implementation).
+The paper defines sequential STDS for `k = 1, 2`. The STDS example in this repository runs the pipelined case (`k ≥ 3`). For the PPHS example, choose `k < n` because the program reads a record after constructing the initial heap.
 
-- **OHeapKNN_b**
-  → Parallel-path heap update (efficiency-optimized version). It does not hide access patterns.
+## Dependencies
 
-- **OHeapKNN**
-  → Oblivious heap-based implementation with access-pattern hiding.
+The prototypes build on [Garnet](https://github.com/FudanMPL/Garnet). Its repository documents the build environment and runtime configuration.
 
-> **Note:** The paper also evaluates **OHeapKNN-Triples**, which combines Kona-style Euclidean triples with STDS. It is an experimental comparison variant and is not included in the current release.
+## How to run
 
----
+The following commands run the Iris example from a fresh Garnet checkout. The three protocol sources must be placed inside the Garnet tree because they include Garnet headers such as `../Networking/Player.h`.
 
-## 🧭 Discussion and Extensions
-
-- **Multi-heap parallelism:** partitioning the distance vector into `s` segments and merging `s` heaps can reduce the STDS round complexity to `O((n + log k)/s + (k + log k) log s)`. The optimal `s` is approximately `n ln 2 / k`, giving roughly `O(k log n)` rounds at the cost of a constant-factor increase in communication.
-- **Integration with other schemes:** PPHS, STDS, and the oblivious heap can be integrated into other heap-based KNN schemes, such as AMEKNN and ANGKNN.
-- **Malicious security:** extending OHeapKNN to the malicious model, for example through key verification and replicated secret sharing, is left for future work.
-
----
-
-## 📁 Code Structure
-
-- `Heap_based.cpp`
-  → Baseline implementation with sequential heap update.
-- `OHeapKNN_b.cpp`
-  → Implementation of OHeapKNN with **parallel-path heap update**, improving efficiency via level-wise batched operations.
-- `OHeapKNN.cpp`
-  → Full **oblivious heap-based implementation** of OHeapKNN, providing access-pattern hiding and stronger security guarantees.
-- `figures/`
-  → Experimental figures included in this README.
-
----
-
-## 🔗 Dependencies
-
-This project is developed based on the **Garnet framework**:
-
-👉 https://github.com/FudanMPL/Garnet
-
-Please refer to the original Garnet repository for:
-- environment setup
-- compilation instructions
-- runtime configuration
-
----
-
-## ▶️ How to Run
-
-This section describes a complete Iris run from a fresh Garnet checkout. The three protocol sources must be placed inside the Garnet tree because they include Garnet headers such as `../Networking/Player.h`.
-
-> **Note:** `FudanMPL/Garnet` is under active development. For exact reproduction, pin the Garnet revision used for your experiments. If you built against a Kona-specific Garnet fork, substitute its repository URL and commit while keeping the same layout. The commands below assume the `Machines/` layout and the `knn-party-offline.x` target are available, and are run from the Garnet root unless stated otherwise.
+> `FudanMPL/Garnet` is under active development. For exact reproduction, pin the Garnet revision used for your experiments. If you built against a Kona-specific Garnet fork, substitute its repository URL and commit while keeping the same layout. The commands below assume the `Machines/` layout and the `knn-party-offline.x` target are available, and are run from the Garnet root unless stated otherwise.
 
 ### 1. Environment
 
@@ -270,7 +212,7 @@ cp Player-Data/k0 Player-Data/k1 \
 
 `./knn-party-offline.x` may print `Knn-meta file Not Exist!` because its default dataset is `chronic`. The FSS keys are generated before the triple-generation stage, so this message does not prevent OHeapKNN from running. The `gen_fake_dcf()` implementation in `Machines/knn-party-offline.cpp` is the same as the one in `OHeapKNN.cpp` except for the output directory, so copying the keys is sufficient.
 
-The current OHeapKNN code does not read the `...-Triples` files generated by the offline program. If you also need those triples for another scheme, set `dataset_name` and the `Knn-Data` path in `Machines/knn-party-offline.cpp` to `iris` / `knn-1` and rerun it.
+The current OHeapKNN example uses test values in its multiplication routine and skips the `...-Triples` files generated by the offline program. If you also need those triples for another scheme, set `dataset_name` and the `Knn-Data` path in `Machines/knn-party-offline.cpp` to `iris` / `knn-1` and rerun it.
 
 ### 6. Generate SSL certificates
 
@@ -327,7 +269,7 @@ KNN-experiment-res-<TAG>/
 
 ### 8. Expected output
 
-Each party prints fields such as:
+The logs report elapsed time, communication rounds and the volume of data each party sends over the full test loop. Party 1 also reports prediction accuracy. The `Party Data sent` field measures one party’s outgoing traffic. For the total across both parties, sum their sent volumes for the same run.
 
 ```text
 Prediction accuracy : ...
@@ -338,7 +280,7 @@ Party Data sent = ... MB
 
 ### 9. Parameters
 
-The defaults are:
+The example uses these defaults.
 
 ```cpp
 const int K = 64;              // ring size
@@ -357,14 +299,12 @@ To run another dataset, update `dir` and `dataset_name_list` in all three `.cpp`
 - `tc: command not found` or permission errors: install `iproute2` and run `LAN.sh` / `WAN.sh` with `sudo`.
 - `Address already in use`: change `-pn 10000` in `KNN-experiment.sh` and keep the `tc` filters in `LAN.sh` / `WAN.sh` consistent.
 
-For the original Garnet KNN data-format reference, see:
-
-👉 https://github.com/FudanMPL/Garnet/blob/main/docs/knn.md
+See the [Garnet KNN data format](https://github.com/FudanMPL/Garnet/blob/main/docs/knn.md) for additional details.
 
 
 ---
 
-## 📚 References
+## References
 
 > [1] G. Lin, R. Zhou, S. Chen, W. Han, J. Tan, W. Fang, L. Wang, and T. Wei, *Kona: An Efficient Privacy-Preservation Framework for KNN Classification by Communication Optimization*, _ICML_ 2025. (Kona)
 
@@ -378,7 +318,7 @@ For the original Garnet KNN data-format reference, see:
 
 ---
 
-## 📜 License & Acknowledgment
+## License & Acknowledgment
 
 This project is built upon the open-source [Garnet framework](https://github.com/FudanMPL/Garnet).
 
@@ -396,7 +336,7 @@ For detailed licensing information, please refer to the original Garnet reposito
 
 ---
 
-## ⚠️ Disclaimer
+## Disclaimer
 
 This code is provided **"as is"**, without warranty of any kind, express or implied, including but not limited to the warranties of merchantability and fitness for a particular purpose.
 
@@ -404,7 +344,7 @@ In no event shall the authors or contributors be liable for any damages arising 
 
 ---
 
-## 📬 Contact
+## Contact
 
 If you have any questions regarding this project, please open an issue in this GitHub repository.
 
@@ -412,7 +352,7 @@ If your issue is not addressed promptly, you may also contact us via email at: r
 
 ---
 
-## 📌 Notes
+## Notes
 
-- This code is intended for **research and experimental purposes**.
+- The prototypes are under active development and are intended for **research and experimental purposes**.
 - If you use this work in your research, please cite the accompanying paper (under review; citation details will be updated upon publication).

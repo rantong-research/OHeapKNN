@@ -76,7 +76,7 @@ At `k = 10` and `k = 20`, OHeapKNN transmits less data than PSKC in 8 of the 12 
 
 ### Offline preprocessing
 
-The online measurements include schedule generation and exclude cryptographic preprocessing. For fixed `n` and `k`, the STDS schedule can be reused. Random pairs, distributed comparison function (DCF) keys and masks, and Beaver triples are single-use.
+The reported online measurements include schedule generation and exclude cryptographic preprocessing. For fixed `n` and `k`, the STDS schedule can be reused. Random pairs, distributed comparison function (DCF) keys and masks, and Beaver triples are single-use.
 
 For `m` features, squared distance computation requires `nm` fresh random pairs per query. The paper reports a Paillier-based random-pair benchmark with a 2,048-bit modulus and separate measurements of DCF and Beaver-triple generation by a trusted dealer. The dealer timings exclude storage and delivery. At `n = 10,000` and `k = 10`, DCF key generation takes 7.284 s for STDS and 61.403 s for bitonic sorting, an 8.43× speedup. At `n = 1,000` and `k = 500`, the same step takes 36.881 s for STDS and 1.990 s for bitonic sorting.
 
@@ -91,11 +91,15 @@ The paper outlines two further selection optimizations. When `n` is much larger 
 | [OHeapKNN.cpp](OHeapKNN.cpp) | Oblivious heap selection with the STDS pipeline |
 | [OHeapKNN_b.cpp](OHeapKNN_b.cpp) | Parallel-path selection with PPHS |
 | [Heap_based.cpp](Heap_based.cpp) | Sequential heap baseline |
+| [OHeapKNN_dcf.h](OHeapKNN_dcf.h) | Shared 64-bit comparison code and test material generator |
+| [test-oheapknn.py](test-oheapknn.py) | Two-process classification regression tests for all three examples |
 | [KNN-experiment.sh](KNN-experiment.sh) | Builds the selected targets, launches two local parties, and collects their logs |
 
-**Prototype scope.** The example programs use test values for random pairs and multiplication triples. Party 1 reconstructs predictions to measure accuracy. The paper's security guarantees apply to the specified protocols with fresh preprocessing and reconstruction by the query user. Use public or synthetic data for these examples.
+**Prototype scope.** Use only public or synthetic inputs. These examples reuse a fixed DCF key pair and mask, use zero-valued square pairs and multiplication triples, and reconstruct predictions at Party 1 to measure accuracy. Generation and validation run before classification. The online timer includes reads of the DCF files. The paper's protocol requires fresh preprocessing and reconstruction by the query user.
 
-The paper defines sequential STDS for `k = 1, 2`. The STDS example in this repository runs the pipelined case (`k ≥ 3`). The PPHS and sequential heap examples accept `1 ≤ k ≤ n`. When `k = n`, they vote on the initial heap without reading another record.
+The [standalone Beaver triple benchmark](https://github.com/rantong-research/OHeapKNN/tree/3dfe4423a3755ae0309040bf113906a1c121e923/preprocessing) is a separate offline measurement. Use the online examples from this branch.
+
+The paper defines sequential STDS for `k = 1, 2`. The STDS example in this repository runs the pipelined case (`3 ≤ k ≤ n`). The PPHS and sequential heap examples accept `1 ≤ k ≤ n`. When `k = n`, they vote on the initial heap without reading another record.
 
 ## Dependencies
 
@@ -103,9 +107,9 @@ The prototypes build on [Garnet](https://github.com/FudanMPL/Garnet). Its reposi
 
 ## How to run
 
-The following commands run the Iris example from a fresh Garnet checkout. The three protocol sources must be placed inside the Garnet tree because they include Garnet headers such as `../Networking/Player.h`.
+The following commands run the Iris example from a fresh Garnet checkout. The three protocol sources and shared header must be placed inside the Garnet tree because they include Garnet headers such as `../Networking/Player.h`.
 
-> `FudanMPL/Garnet` is under active development. For exact reproduction, pin the Garnet revision used for your experiments. If you built against a Kona-specific Garnet fork, substitute its repository URL and commit while keeping the same layout. The commands below assume the `Machines/` layout and the `knn-party-offline.x` target are available, and are run from the Garnet root unless stated otherwise.
+The commands use the [Garnet source layout](https://github.com/FudanMPL/Garnet/tree/61d7395a5507239cad3512f7510ddc137312a201) with the `Machines/` directory. Run them from the Garnet root unless stated otherwise. Record the exact Garnet commit when comparing runs.
 
 ### 1. Environment
 
@@ -131,11 +135,11 @@ make -j8 tldr
 
 ### 3. Add the OHeapKNN sources
 
-From the root of this repository, copy the three protocol sources into `Garnet/Machines/` and the scripts into the Garnet root:
+From the root of this repository, copy the three protocol sources and their shared header into `Garnet/Machines/` and the scripts into the Garnet root:
 
 ```bash
-cp OHeapKNN.cpp OHeapKNN_b.cpp Heap_based.cpp /path/to/Garnet/Machines/
-cp KNN-experiment.sh LAN.sh WAN.sh /path/to/Garnet/
+cp OHeapKNN.cpp OHeapKNN_b.cpp Heap_based.cpp OHeapKNN_dcf.h /path/to/Garnet/Machines/
+cp KNN-experiment.sh LAN.sh WAN.sh test-oheapknn.py /path/to/Garnet/
 ```
 
 The expected layout is:
@@ -145,7 +149,9 @@ Garnet/
 ├── Machines/
 │   ├── OHeapKNN.cpp
 │   ├── OHeapKNN_b.cpp
-│   └── Heap_based.cpp
+│   ├── Heap_based.cpp
+│   └── OHeapKNN_dcf.h
+├── test-oheapknn.py
 ├── KNN-experiment.sh
 ├── LAN.sh
 ├── WAN.sh
@@ -180,55 +186,35 @@ File contents:
 - `P1-0-X-Test`: 30 rows, each with 4 integer features.
 - `P1-0-Y-Test`: 30 integer labels.
 - No header rows; values are whitespace-separated.
-- Normalize or scale features to integers before writing the files.
+- Supply at least the number of feature and label values specified by `Knn-meta`. The programs read that prefix. Use signed 32-bit integers.
+- Scale features so that all squared distances are strictly below the STDS dummy distance of `2 × 10^18`. For `m` features in `[a, b]`, it suffices to have `m (b − a)^2 < 2 × 10^18`.
 
-### 5. Generate the FSS keys
-
-From the Garnet root:
-
-```bash
-make -j8 knn-party-offline.x
-./knn-party-offline.x
-```
-
-The generator writes the FSS key files to:
-
-```text
-Player-Data/k0
-Player-Data/k1
-Player-Data/r0
-Player-Data/r1
-Player-Data/r2
-```
-
-OHeapKNN reads them from `Player-Data/2-fss/`, so copy them once:
+### 5. Build the examples and generate test material
 
 ```bash
-mkdir -p Player-Data/2-fss
-cp Player-Data/k0 Player-Data/k1 \
-   Player-Data/r0 Player-Data/r1 Player-Data/r2 \
-   Player-Data/2-fss/
+make -j8 OHeapKNN.x OHeapKNN_b.x Heap_based.x
+mkdir -p Player-Data
+./OHeapKNN.x --generate-test-dcf
 ```
 
-`./knn-party-offline.x` may print `Knn-meta file Not Exist!` because its default dataset is `chronic`. The FSS keys are generated before the triple-generation stage, so this message does not prevent OHeapKNN from running. The `gen_fake_dcf()` implementation in `Machines/knn-party-offline.cpp` is the same as the one in `OHeapKNN.cpp` except for the output directory, so copying the keys is sufficient.
+Run generation once per test directory. All three examples use the same four files (`k0`, `k1`, `r0`, `r1`) in `Player-Data/oheapknn-test-dcf-v1/`. The generator covers all 64 input bits and refuses to overwrite an existing directory. Files from the old `2-fss` directory or from Garnet's `knn-party-offline.x` are incompatible. Keep old material separate.
 
-The current OHeapKNN example uses test values in its multiplication routine and skips the `...-Triples` files generated by the offline program. If you also need those triples for another scheme, set `dataset_name` and the `Knn-Data` path in `Machines/knn-party-offline.cpp` to `iris` / `knn-1` and rerun it.
-
-### 6. Generate SSL certificates
+### 6. Verify the examples
 
 ```bash
-./Scripts/setup-ssl.sh 2
+./OHeapKNN.x --check-test-dcf
+python3 test-oheapknn.py
 ```
 
-### 7. Build and run OHeapKNN
+The offline check reads both parties' test files, validates their format and checks all 16 ordered comparisons on `{0,1,2,3}`. Generation runs this check automatically. During classification each party reads only its own key and mask share.
 
-Compile the target:
+The Python test requires the default `k_const = 5` in all three binaries. It creates its own temporary data and test material, runs both parties on localhost, and verifies predictions for a one-vote margin, adjacent labels, a tied vote and repeated queries. It leaves the Iris files and network configuration unchanged.
 
-```bash
-make -j8 OHeapKNN.x
-```
+### 7. Run OHeapKNN
 
 `KNN-experiment.sh` runs `OHeapKNN` by default. To run `OHeapKNN_b` or `Heap_based`, edit the `PROTOCOLS` array in the script.
+
+The network scripts change the loopback interface for the entire machine. Use a dedicated test VM. The tag passed to `KNN-experiment.sh` names the log directory only.
 
 LAN:
 
@@ -289,7 +275,7 @@ dir = "knn-1/";
 vector<string> dataset_name_list = {"iris"};
 ```
 
-To run another dataset, update `dir` and `dataset_name_list` in all three `.cpp` files, then place its files under the matching `Player-Data/Knn-Data/<dir>/<dataset>-data/` directory. If the offline generator is also used, keep its `dataset_name` and paths consistent.
+To run another dataset, update `dir` and `dataset_name_list` in all three `.cpp` files, then place its files under the matching `Player-Data/Knn-Data/<dir>/<dataset>-data/` directory. The DCF test material is dataset-independent.
 
 ### 10. Regression cases for the explicit heaps
 
@@ -306,8 +292,8 @@ For a large voting batch, set `n = k = 200` or `500`. Use all-zero features and 
 
 ### 11. Troubleshooting
 
-- `Knn-meta file Not Exist!`: the dataset is missing, or `knn-party-offline.cpp` still points to `chronic`. Check the path.
-- `Player-Data/2-fss/r0` is missing: copy the keys as shown in step 5.
+- Missing or invalid input data. Check the path, dimensions and integer value counts from step 4.
+- Missing or invalid DCF files. Move the entire existing test directory aside and repeat step 5. Keep all four files from a single generation together.
 - `Makefile` not found: run the commands from the Garnet root, not from this repository root.
 - `tc: command not found` or permission errors: install `iproute2` and run `LAN.sh` / `WAN.sh` with `sudo`.
 - `Address already in use`: change `-pn 10000` in `KNN-experiment.sh` and keep the `tc` filters in `LAN.sh` / `WAN.sh` consistent.

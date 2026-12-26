@@ -12,6 +12,9 @@
  *
  * This implementation serves as a reference baseline for comparing
  * more advanced parallel or oblivious heap designs.
+ *
+ * Prototype for public test data only. It reuses test DCF material, uses
+ * zero square pairs and triples, and reconstructs the prediction at P1.
  */
 
 #include <iostream>
@@ -31,11 +34,16 @@
 #include "../Math/Z2k.hpp"
 #include "Tools/TimerWithComm.h"
 #include "Math/FixedVec.h"
+#include "OHeapKNN_dcf.h"
+#include <cctype>
+#include <memory>
+#include <utility>
 
 
 using namespace std;
 void test_Z2();
 const int K=64;// Ring size
+static_assert(K == oheap_dcf::bits, "DCF and ring widths must agree");
 const int k_const = 5;
 static_assert(k_const > 0, "k must be positive");
 
@@ -44,10 +52,7 @@ string dir;
 
 int playerno;
 ez::ezOptionParser opt;
-RealTwoPartyPlayer* player;
 void parse_argv(int argc, const char** argv);
-void gen_fake_dcf(int beta, int n);
-bigint evaluate(Z2<K> x, int n,int playerID);
 long long call_evaluate_time=0;
 
 
@@ -73,9 +78,10 @@ public:
     int num_test_data; // Number of test samples
     int num_label; // Number of labels in training set
 
-    RealTwoPartyPlayer* m_player; // Communication module
-    vector<Sample*>m_sample; // Training dataset
-    vector<Sample*>m_test; // Test dataset
+    Names playerNames; // Garnet keeps a reference for the player lifetime.
+    std::unique_ptr<RealTwoPartyPlayer> m_player;
+    vector<std::unique_ptr<Sample>> m_sample; // Training dataset
+    vector<std::unique_ptr<Sample>> m_test; // Test dataset
     vector<int>m_label_list;
 
     vector< array<additive_share,2> >m_ESD_vec;
@@ -207,24 +213,43 @@ public:
 
 
 int main(int argc, const char** argv)
+try
 {
+    if (argc == 2 && std::string(argv[1]) == "--generate-test-dcf") {
+        oheap_dcf::generate();
+        oheap_dcf::check_test_material();
+        std::cout << "Created test material in " << oheap_dcf::directory << std::endl;
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--check-test-dcf") {
+        oheap_dcf::check_test_material();
+        return 0;
+    }
+    if (argc < 2)
+        throw std::invalid_argument("Provide party 0 or 1, or --generate-test-dcf");
     parse_argv(argc, argv);
+    if (playerno != 0 && playerno != 1)
+        throw std::invalid_argument("Expected party 0 or 1");
+    oheap_dcf::validate(playerno);
 
-    dir="knn-1/";
-    vector<string>dataset_name_list={"iris"};
-    for(int i=0;i<dataset_name_list.size();i++){
-        dataset_name=dataset_name_list[i];
-        std::cout<<"-----------DataSet:"<<dataset_name<<"-----------------"<<std::endl;
+    dir = "knn-1/";
+    const vector<string> dataset_name_list = {"iris"};
+    for (const auto& dataset : dataset_name_list) {
+        dataset_name = dataset;
+        std::cout << "-----------DataSet:" << dataset_name << "-----------------" << std::endl;
         KNN_party_Heap_based party(playerno);
         party.start_networking(opt);
-        // std::cout<<"Network Set Up Successful ! "<<std::endl;
         party.run();
     }
     return 0;
 }
+catch (const std::exception& e)
+{
+    std::cerr << e.what() << std::endl;
+    return 1;
+}
 
-
-void KNN_party_base::start_networking(ez::ezOptionParser& opt) 
+void KNN_party_base::start_networking(ez::ezOptionParser& opt)
 {
     string hostname, ipFileName;
     int pnbase;
@@ -238,7 +263,6 @@ void KNN_party_base::start_networking(ez::ezOptionParser& opt)
     else
       my_port = Names::DEFAULT_PORT;
 
-    Names playerNames;
 
     if (ipFileName.size() > 0) {
       if (my_port != Names::DEFAULT_PORT)
@@ -248,8 +272,7 @@ void KNN_party_base::start_networking(ez::ezOptionParser& opt)
       Server::start_networking(playerNames, playerno, nplayers,
                               hostname, pnbase, my_port);
     }
-    this->m_player = new RealTwoPartyPlayer(playerNames, 1-playerno, 0);
-    player = this->m_player;
+    m_player.reset(new RealTwoPartyPlayer(playerNames, 1-playerno, 0));
   }
 
 
@@ -308,12 +331,12 @@ void KNN_party_Heap_based::run()
 
     additive_share_all_data(); 
     cout<<std::flush;
-    timer.start(m_player->total_comm());
-
-    player->VirtualTwoPartyPlayer_Round=0;
     for (int i = 0; i < num_train_data; ++i)
         m_ESD_vec[i][1] = m_train_label_additive_share_vec[i];
 
+    timer.start(m_player->total_comm());
+
+    m_player->VirtualTwoPartyPlayer_Round=0;
     int right_prediction_cnt = 0;
     for (int idx = 0; idx < num_test_data; ++idx) {
         compute_ESD_for_one_query(idx);
@@ -352,7 +375,7 @@ void KNN_party_Heap_based::run()
     if(m_playerno==1)std::cout<<"\nPrediction accuracy : "<<double(right_prediction_cnt)/(double)num_test_data<<endl;
 
     timer.stop(m_player->total_comm());
-    cout<<"Total Round count = "<<player->VirtualTwoPartyPlayer_Round<< " online round"<<endl;
+    cout<<"Total Round count = "<<m_player->VirtualTwoPartyPlayer_Round<< " online round"<<endl;
     std::cout << "Party total time = " << timer.elapsed() << " seconds" << std::endl;
     std::cout << "Party Data sent = " << timer.mb_sent() << " MB"<<std::endl;
 
@@ -435,13 +458,7 @@ void KNN_party_base::label_compute(vector<Z2<K>>&share_k_neighbors, vector<array
 void KNN_party_base::compare_in_vec(vector<Z2<K>>&shares,const vector<int>compare_idx_vec,vector<Z2<K>>&compare_res,bool greater_than)
 {
     assert(compare_idx_vec.size()&&compare_idx_vec.size()==compare_res.size());
-    bigint r_tmp;
-    fstream r;
-    r.open("Player-Data/2-fss/r" + to_string( m_playerno), ios::in);
-    r >> r_tmp;
-    r.close();
-    SignedZ2<K>alpha_share=(SignedZ2<K>)r_tmp;
-    // cout<<"\n bigint:"<<r_tmp<<"  Z2<K>: " << alpha_share<<endl;
+    const auto alpha_share = oheap_dcf::mask_share(m_playerno);
     const size_t size_res = compare_idx_vec.size() / 2;
 
     vector<SignedZ2<K>>compare_res_t(compare_res.size());
@@ -466,8 +483,8 @@ void KNN_party_base::compare_in_vec(vector<Z2<K>>&shares,const vector<int>compar
 
     octetStream send_os,receive_os;
     for(size_t i=0;i<size_res;i++)compare_res_t[i].pack(send_os);
-    player->send(send_os);
-    player->receive(receive_os);
+    m_player->send(send_os);
+    m_player->receive(receive_os);
     for(size_t i=0;i<size_res;i++)
     {
         SignedZ2<K>ttmp;
@@ -477,29 +494,8 @@ void KNN_party_base::compare_in_vec(vector<Z2<K>>&shares,const vector<int>compar
 
     for(size_t i=0;i<size_res;i++)
     {
-        bigint dcf_res_u, dcf_res_v, dcf_res, dcf_res_reveal;
-        SignedZ2<K> dcf_u,dcf_v;
-        dcf_res_u = evaluate(tmp_res[i], K,m_playerno);
-        tmp_res[i] += 1LL<<(K-1);
-        dcf_res_v = evaluate(tmp_res[i], K,m_playerno);
-        auto size = dcf_res_u.get_mpz_t()->_mp_size;
-        mpn_copyi((mp_limb_t*)dcf_u.get_ptr(), dcf_res_u.get_mpz_t()->_mp_d, abs(size));
-        if(size < 0)
-            dcf_u = -dcf_u;
-        size = dcf_res_v.get_mpz_t()->_mp_size;
-        mpn_copyi((mp_limb_t*)dcf_v.get_ptr(), dcf_res_v.get_mpz_t()->_mp_d, abs(size));
-        if(size < 0)
-            dcf_v = -dcf_v;
-        if(tmp_res[i].get_bit(K-1)){
-            r_tmp = dcf_v - dcf_u + m_playerno;
-        }
-        else{
-            r_tmp = dcf_v - dcf_u;
-        }
-        compare_res[i<<1]=SignedZ2<K>(m_playerno)-r_tmp;
-
-        // compare_res[2*i]=evaluate(tmp_res[i],K,m_playerno);
-        compare_res[(i<<1)+1]=compare_res[i<<1];//Repeat once   
+        compare_res[2*i] = oheap_dcf::comparison_share(tmp_res[i], m_playerno);
+        compare_res[2*i+1] = compare_res[2*i];
     }
 
 }
@@ -510,13 +506,7 @@ void KNN_party_base::compare_in_vec(vector<Z2<K>>&shares,const vector<int>compar
 void KNN_party_base::compare_in_vec(vector<array<Z2<K>,2>>&shares,const vector<int>compare_idx_vec,vector<Z2<K>>&compare_res,bool greater_than)
 {
     assert(compare_idx_vec.size()&&compare_idx_vec.size()==compare_res.size());
-    bigint r_tmp;
-    fstream r;
-    r.open("Player-Data/2-fss/r" + to_string( m_playerno), ios::in);
-    r >> r_tmp;
-    r.close();
-    SignedZ2<K>alpha_share=(SignedZ2<K>)r_tmp;
-    // cout<<"\n bigint:"<<r_tmp<<"  Z2<K>: " << alpha_share<<endl;
+    const auto alpha_share = oheap_dcf::mask_share(m_playerno);
     const size_t size_res = compare_idx_vec.size() / 2;
 
 
@@ -543,8 +533,8 @@ void KNN_party_base::compare_in_vec(vector<array<Z2<K>,2>>&shares,const vector<i
 
     octetStream send_os,receive_os;
     for(size_t i=0;i<size_res;++i)compare_res_t[i].pack(send_os);
-    player->send(send_os);
-    player->receive(receive_os);
+    m_player->send(send_os);
+    m_player->receive(receive_os);
     for(size_t i=0;i<size_res;++i)
     {
         SignedZ2<K>ttmp;
@@ -554,29 +544,8 @@ void KNN_party_base::compare_in_vec(vector<array<Z2<K>,2>>&shares,const vector<i
 
     for(size_t i=0;i<size_res;++i)
     {
-        bigint dcf_res_u, dcf_res_v, dcf_res, dcf_res_reveal;
-        SignedZ2<K> dcf_u,dcf_v;
-        dcf_res_u = evaluate(tmp_res[i], K,  m_playerno);
-        tmp_res[i] += 1LL<<(K-1);
-        dcf_res_v = evaluate(tmp_res[i], K, m_playerno);
-        auto size = dcf_res_u.get_mpz_t()->_mp_size;
-        mpn_copyi((mp_limb_t*)dcf_u.get_ptr(), dcf_res_u.get_mpz_t()->_mp_d, abs(size));
-        if(size < 0)
-            dcf_u = -dcf_u;
-        size = dcf_res_v.get_mpz_t()->_mp_size;
-        mpn_copyi((mp_limb_t*)dcf_v.get_ptr(), dcf_res_v.get_mpz_t()->_mp_d, abs(size));
-        if(size < 0)
-            dcf_v = -dcf_v;
-        if(tmp_res[i].get_bit(K-1)){
-            r_tmp = dcf_v - dcf_u + m_playerno;
-        }
-        else{
-            r_tmp = dcf_v - dcf_u;
-        }
-        compare_res[i<<1]=SignedZ2<K>(m_playerno)-r_tmp;
-
-        // compare_res[2*i]=evaluate(tmp_res[i],K,m_playerno);
-        compare_res[(i<<1)+1]=compare_res[i<<1];//Repeat once   
+        compare_res[2*i] = oheap_dcf::comparison_share(tmp_res[i], m_playerno);
+        compare_res[2*i+1] = compare_res[2*i];
     }
 
 }
@@ -668,8 +637,8 @@ void KNN_party_base::mul_additive(Z2<K>x1,Z2<K>x2,Z2<K>&res)
     octetStream send_os,receive_os;
     (x1-a).pack(send_os);
     (x2-b).pack(send_os);
-    player->send(send_os);
-    player->receive(receive_os);
+    m_player->send(send_os);
+    m_player->receive(receive_os);
     Z2<K>tmp_e,tmp_f;
     tmp_e.unpack(receive_os);
     tmp_f.unpack(receive_os);
@@ -677,7 +646,7 @@ void KNN_party_base::mul_additive(Z2<K>x1,Z2<K>x2,Z2<K>&res)
     Z2<K>e=tmp_e+x1-a;
     Z2<K>f=tmp_f+x2-b;
     Z2<K>r=f*a+e*b+c;;
-    if(player->my_num())
+    if(m_player->my_num())
         r=r+e*f;
     res=r;
 }
@@ -700,8 +669,8 @@ void KNN_party_base::mul_vector_additive( vector<Z2<K>>v1 , vector<Z2<K>>v2 , ve
             (v1[i+half_size]-a).pack(send_os);
             (v2[i]-b).pack(send_os);
         }
-        player->send(send_os);
-        player->receive(receive_os);
+        m_player->send(send_os);
+        m_player->receive(receive_os);
         vector<Z2<K>>tmp(v1.size()<<1);
         for(size_t i=0;i<half_size;++i)
         {
@@ -715,7 +684,7 @@ void KNN_party_base::mul_vector_additive( vector<Z2<K>>v1 , vector<Z2<K>>v2 , ve
             Z2<K>e=tmp[i<<1];
             Z2<K>f=tmp[(i<<1)+1];
             Z2<K>r=f*a+e*b+c;;
-            if(player->my_num())
+            if(m_player->my_num())
                 r=r+e*f;
             res[i]=r;
         }
@@ -732,7 +701,7 @@ void KNN_party_base::mul_vector_additive( vector<Z2<K>>v1 , vector<Z2<K>>v2 , ve
             Z2<K>e=tmp[i<<1];
             Z2<K>f=tmp[(i<<1)+1];
             Z2<K>r=f*a+e*b+c;;
-            if(player->my_num())
+            if(m_player->my_num())
                 r=r+e*f;
             res[i+half_size]=r;
         }
@@ -748,8 +717,8 @@ void KNN_party_base::mul_vector_additive( vector<Z2<K>>v1 , vector<Z2<K>>v2 , ve
             (v1[i]-a).pack(send_os);
             (v2[i]-b).pack(send_os);
         }
-        player->send(send_os);
-        player->receive(receive_os);
+        m_player->send(send_os);
+        m_player->receive(receive_os);
         vector<Z2<K>>tmp(v1.size()<<1);
         for(size_t i=0;i<v1.size();++i)
         {
@@ -763,7 +732,7 @@ void KNN_party_base::mul_vector_additive( vector<Z2<K>>v1 , vector<Z2<K>>v2 , ve
             Z2<K>&e=tmp[i<<1];
             Z2<K>&f=tmp[(i<<1)+1];
             Z2<K>r=f*a+e*b+c;;
-            if(player->my_num())
+            if(m_player->my_num())
                 r=r+e*f;
             res[i]=r;
         }
@@ -774,12 +743,7 @@ void KNN_party_base::mul_vector_additive( vector<Z2<K>>v1 , vector<Z2<K>>v2 , ve
 Z2<K> KNN_party_base::secure_compare(Z2<K>x1,Z2<K>x2,bool greater_than)//x1>x2-->1   x1<x2-->0   x1==x2-->0
 {
     // cout<<x1<<" "<<x2<<endl;
-    bigint r_tmp;
-    fstream r;
-    r.open("Player-Data/2-fss/r" + to_string(m_playerno), ios::in);
-    r >> r_tmp;
-    r.close();
-    SignedZ2<K>alpha_share=(SignedZ2<K>)r_tmp;
+    const auto alpha_share = oheap_dcf::mask_share(m_playerno);
     SignedZ2<K>revealed=SignedZ2<K>(x2)-SignedZ2<K>(x1)+alpha_share;
     if(greater_than==false){
         revealed=SignedZ2<K>(x1)-SignedZ2<K>(x2)+alpha_share;
@@ -787,34 +751,13 @@ Z2<K> KNN_party_base::secure_compare(Z2<K>x1,Z2<K>x2,bool greater_than)//x1>x2--
     
     octetStream send_os,receive_os;
     revealed.pack(send_os);
-    player->send(send_os);
-    player->receive(receive_os);
+    m_player->send(send_os);
+    m_player->receive(receive_os);
     SignedZ2<K>ttmp;
     ttmp.unpack(receive_os);
     revealed+=ttmp;
 
-    bigint dcf_res_u, dcf_res_v, dcf_res, dcf_res_reveal;
-    SignedZ2<K> dcf_u,dcf_v;
-    dcf_res_u = evaluate(revealed, K,m_playerno);
-    revealed += 1LL<<(K-1);
-    dcf_res_v = evaluate(revealed, K,m_playerno);
-    auto size = dcf_res_u.get_mpz_t()->_mp_size;
-    mpn_copyi((mp_limb_t*)dcf_u.get_ptr(), dcf_res_u.get_mpz_t()->_mp_d, abs(size));
-    if(size < 0)
-        dcf_u = -dcf_u;
-    size = dcf_res_v.get_mpz_t()->_mp_size;
-    mpn_copyi((mp_limb_t*)dcf_v.get_ptr(), dcf_res_v.get_mpz_t()->_mp_d, abs(size));
-    if(size < 0)
-        dcf_v = -dcf_v;
-    if(revealed.get_bit(K-1)){
-        r_tmp = dcf_v - dcf_u + m_playerno;
-    }
-    else{
-        r_tmp = dcf_v - dcf_u;
-    }
-    SignedZ2<K>res=SignedZ2<K>(m_playerno)-r_tmp;
-    // std::cout<<"revealed secure_compare result :"<<reveal_one_num_to(Z2<K>(res),0)<<std::endl;
-    return Z2<K>(res);
+    return oheap_dcf::comparison_share(revealed, m_playerno);
 
 }
 // The protocol implemented in this function follows the SecKNN paper
@@ -902,57 +845,31 @@ void KNN_party_Heap_based::test_additive_share_all_data_function()
 
 void KNN_party_base::read_meta_and_P0_sample_P1_query()
 {
-    std::ifstream meta_file ("Player-Data/Knn-Data/"+dir+dataset_name+"-data/Knn-meta");
-    if (!(meta_file >> num_features >> num_train_data >> num_test_data) ||
+    const std::string root = "Player-Data/Knn-Data/" + dir + dataset_name + "-data/";
+    std::ifstream meta(root + "Knn-meta");
+    if (!(meta >> num_features >> num_train_data >> num_test_data) ||
         num_features <= 0 || num_train_data <= 0 || num_test_data <= 0)
-        throw std::runtime_error("Missing or invalid Knn-meta");
-    meta_file.close();
-    if(playerno==0)
-    {
-        std::ifstream sample_file ("Player-Data/Knn-Data/"+dir+dataset_name+"-data/P0-0-X-Train");// Temporarily hard-coded as P0
-        for (int i = 0; i < num_train_data; ++i)
-        {
-            Sample*sample_ptr=new Sample(num_features);
-            for (int j = 0; j < num_features; ++j)
-            {
-                sample_file>>sample_ptr->features[j];
-            }
-            m_sample.push_back(sample_ptr);
-        }
-        sample_file.close();
+        throw std::runtime_error("Missing or invalid " + root + "Knn-meta");
 
-        std::ifstream label_file ("Player-Data/Knn-Data/"+dir+dataset_name+"-data/P0-0-Y-Train");// Temporarily hard-coded as P0
-        for (int i = 0; i < num_train_data; ++i){
-            label_file>>m_sample[i]->label;
-        }
-        label_file.close();
-        cout<<"P0 read training file end!GGG"<<endl;
+    const bool training = m_playerno == 0;
+    const int rows = training ? num_train_data : num_test_data;
+    auto& samples = training ? m_sample : m_test;
+    const std::string x_path = root + (training ? "P0-0-X-Train" : "P1-0-X-Test");
+    const std::string y_path = root + (training ? "P0-0-Y-Train" : "P1-0-Y-Test");
+    std::ifstream features(x_path), labels(y_path);
+    // A smaller Knn-meta may select a prefix of a preprocessed dataset.
+    auto read_integer = [](std::istream& in, int& value, const std::string& name) {
+        if (!(in >> value) || (!in.eof() && !std::isspace(in.peek())))
+            throw std::runtime_error("Missing or invalid integer in " + name);
+    };
+    for (int i = 0; i < rows; ++i) {
+        std::unique_ptr<Sample> sample(new Sample(num_features));
+        for (int& value : sample->features)
+            read_integer(features, value, x_path);
+        read_integer(labels, sample->label, y_path);
+        samples.push_back(std::move(sample));
     }
-    else
-    {
-        std::ifstream test_file ("Player-Data/Knn-Data/"+dir+dataset_name+"-data/P1-0-X-Test");// Temporarily hard-coded as P1
-        for (int i = 0; i < num_test_data; ++i)
-        {
-            Sample*test_ptr=new Sample(num_features);
-            for (int j = 0; j < num_features; ++j)
-            {
-                test_file>>test_ptr->features[j];
-            }
-            m_test.push_back(test_ptr);
-        }
-        test_file.close();
-
-        std::ifstream label_file ("Player-Data/Knn-Data/"+dir+dataset_name+"-data/P1-0-Y-Test");// Temporarily hard-coded as P1
-        for (int i = 0; i < num_test_data; ++i){
-            label_file>>m_test[i]->label;
-        }
-        label_file.close();
-        // cout<<"P1 read testing(query) file end!"<<endl;
-    }
-    
 }
-
-
 
 void KNN_party_Heap_based::additive_share_all_data()
 {
@@ -1117,166 +1034,14 @@ void parse_argv(int argc, const char** argv)
           "-ip", // Flag token.
           "--ip-file-name" // Flag token.
   );
-  opt.parse(argc, argv);
-  if (opt.isSet("-p"))
-    opt.get("-p")->getInt(playerno);
-  else
-    sscanf(argv[1], "%d", &playerno);
+    opt.parse(argc, argv);
+    if (opt.isSet("-p"))
+        opt.get("-p")->getInt(playerno);
+    else if (std::string(argv[1]) == "0" || std::string(argv[1]) == "1")
+        playerno = argv[1][0] - '0';
+    else
+        throw std::invalid_argument("Expected party 0 or 1");
 }
-
-
-
-void gen_fake_dcf(int beta, int n)
-{
-   // Here represents the bytes that bigint will consume, the default number is 16, if the MAX_N_BITS is bigger than 128, then we should change.
-    int lambda_bytes = 16;
-    PRNG prng;
-    prng.InitSeed();
-    fstream k0, k1, r0, r1, r2;
-    k0.open("Player-Data/2-fss/k0", ios::out);
-    k1.open("Player-Data/2-fss/k1", ios::out);
-    r0.open("Player-Data/2-fss/r0", ios::out);
-    r1.open("Player-Data/2-fss/r1", ios::out);
-    r2.open("Player-Data/2-fss/r2", ios::out);
-    octet seed[2][lambda_bytes];    
-    bigint s[2][2], v[2][2],  t[2][2], tmp_t[2], convert[2], tcw[2], a, scw, vcw, va, tmp, tmp1, tmp_out;
-    prng.InitSeed();
-    prng.get(tmp, n);
-    bytesFromBigint(&seed[0][0], tmp, lambda_bytes);
-    k0 << tmp << " ";
-    prng.get(tmp1, n);
-    bytesFromBigint(&seed[1][0], tmp1, lambda_bytes);
-    k1 << tmp1 << " ";
-    prng.get(a, n);
-    prng.get(tmp, n);
-    r1 << a - tmp << " ";
-    r0 << tmp << " ";
-    r2 << tmp << " ";
-    r0.close();
-    r1.close();
-    r2.close();
-    tmp_t[0] = 0;
-    tmp_t[1] = 1;
-    int keep, lose;
-    va = 0;
-    //We can optimize keep into one bit here
-    // generate the correlated word!
-    for(int i = 0; i < n - 1; i++){
-        keep = bigint(a >>( n - i - 1)).get_ui() & 1;
-        lose = 1^keep;
-        for(int j = 0; j < 2; j++){     
-            prng.SetSeed(seed[j]);
-            // k is used for left and right
-            for(int k = 0; k < 2; k++){
-                prng.get(t[k][j], 1);
-                prng.get(v[k][j], n);
-                prng.get(s[k][j] ,n);
-            }
-        }
-        scw = s[lose][0] ^ s[lose][1]; 
-        // save convert(v0_lose) into convert[0]
-        bytesFromBigint(&seed[0][0], v[lose][0], lambda_bytes);
-        prng.SetSeed(seed[0]);
-        prng.get(convert[0], n);     
-        // save convert(v1_lose) into convert[1]
-        bytesFromBigint(&seed[0][0], v[lose][1], lambda_bytes);
-        prng.SetSeed(seed[0]);
-        prng.get(convert[1], n);
-        if(tmp_t[1])
-            vcw = convert[0] + va - convert[1];
-        else
-            vcw = convert[1] - convert[0] - va;
-        //keep == 1, lose = 0，so lose = LEFT
-        if(keep)
-            vcw = vcw + tmp_t[1]*(-beta) + (1-tmp_t[1]) * beta;
-        // save convert(v0_keep) into convert[0]
-        bytesFromBigint(&seed[0][0], v[keep][0], lambda_bytes);
-        prng.SetSeed(seed[0]);
-        prng.get(convert[0], n);
-        // save convert(v1_keep) into convert[1]
-        bytesFromBigint(&seed[0][0], v[keep][1], lambda_bytes);
-        prng.SetSeed(seed[0]);
-        prng.get(convert[1], n);
-        va = va - convert[1] + convert[0] + tmp_t[1] * (-vcw) + (1-tmp_t[1]) * vcw;
-        tcw[0] = t[0][0] ^ t[0][1] ^ keep ^ 1;
-        tcw[1] = t[1][0] ^ t[1][1] ^ keep;
-        k0 << scw << " " << vcw << " " << tcw[0] << " " << tcw[1] << " ";
-        k1 << scw << " " << vcw << " " << tcw[0] << " " << tcw[1] << " ";
-        bytesFromBigint(&seed[0][0],  s[keep][0] ^ (tmp_t[0] * scw), lambda_bytes);
-        bytesFromBigint(&seed[1][0],  s[keep][1] ^ (tmp_t[1] * scw), lambda_bytes);
-        bigintFromBytes(tmp_out, &seed[0][0], lambda_bytes);
-        bigintFromBytes(tmp_out, &seed[1][0], lambda_bytes);
-        tmp_t[0] = t[keep][0] ^ (tmp_t[0] * tcw[keep]);
-        tmp_t[1] = t[keep][1] ^ (tmp_t[1] * tcw[keep]);
-    }
-    
-    prng.SetSeed(seed[0]);
-    prng.get(convert[0], n);
-    prng.SetSeed(seed[1]);
-    prng.get(convert[1], n);
-    k0 << tmp_t[1]*(-1*(convert[1] - convert[0] - va)) + (1-tmp_t[1])*(convert[1] - convert[0] - va) << " ";
-    k1 << tmp_t[1]*(-1*(convert[1] - convert[0] - va)) + (1-tmp_t[1])*(convert[1] - convert[0] - va) << " ";
-    k0.close();
-    k1.close();
-
-    return;
-}
-
-bigint evaluate(Z2<K> x, int n,int playerID)
-{
-    call_evaluate_time++;
-    auto start = std::chrono::high_resolution_clock::now();
-
-    fstream k_in;
-    PRNG prng;
-    int b = playerID, xi;
-    // Here represents the bytes that bigint will consume, the default number is 16, if the MAX_N_BITS is bigger than 128, then we should change.
-    int lambda_bytes = 16;
-    k_in.open("Player-Data/2-fss/k" + to_string(playerID), ios::in);
-    octet seed[lambda_bytes], tmp_seed[lambda_bytes];
-    // r is the random value generate by GEN
-    bigint s_hat[2], v_hat[2], t_hat[2], s[2], v[2], t[2], scw, vcw, tcw[2], convert[2], cw, tmp_t, tmp_v, tmp_out;
-    k_in >> tmp_t;
-    bytesFromBigint(&seed[0], tmp_t, lambda_bytes);
-    tmp_t = b;
-    tmp_v = 0;
-    for(int i = 0; i < n - 1; i++){
-        xi = x.get_bit(n - i - 1);
-        bigintFromBytes(tmp_out, &seed[0], lambda_bytes);
-        k_in >> scw >> vcw >> tcw[0] >> tcw[1];
-        prng.SetSeed(seed);
-        for(int j = 0; j < 2; j++){
-            prng.get(t_hat[j], 1);
-            prng.get(v_hat[j], n);
-            prng.get(s_hat[j] ,n);
-            s[j] = s_hat[j] ^ (tmp_t * scw);
-            t[j] = t_hat[j] ^ (tmp_t * tcw[j]);
-        }  
-        bytesFromBigint(&tmp_seed[0], v_hat[0], lambda_bytes);
-        prng.SetSeed(tmp_seed);
-        prng.get(convert[0], n); 
-        bytesFromBigint(&tmp_seed[0], v_hat[1], lambda_bytes);
-        prng.SetSeed(tmp_seed);
-        prng.get(convert[1], n);
-        tmp_v = tmp_v + b * (-1) * (convert[xi] + tmp_t * vcw) + (1^b) * (convert[xi] + tmp_t * vcw);
-        bytesFromBigint(&seed[0], s[xi], lambda_bytes);
-        tmp_t = t[xi];
-    }
-    k_in >> cw;
-    k_in.close();
-    prng.SetSeed(seed);
-    prng.get(convert[0], n);
-    tmp_v = tmp_v + b * (-1) * (convert[0] + tmp_t * cw) + (1^b) * (convert[0] + tmp_t * cw);
-
-    auto end = std::chrono::high_resolution_clock::now();
-    std::chrono::duration<double> duration = end - start;
-
-    // Accumulate execution time into the global timer
-    total_duration += duration;
-
-    return tmp_v;  
-}
-
 
 void KNN_party_base::LabelCompute_test()
 {
@@ -1299,12 +1064,12 @@ void KNN_party_base::LabelCompute_test()
         m_player->send(os);
     }else{
         m_player->receive(os);
-        for(int i=0;i<share_k_neighbors.size();i++){
+        for(size_t i=0;i<share_k_neighbors.size();i++){
             share_k_neighbors[i].unpack(os);
         }
     }
     
-    for(int i=0;i<test_k_neighbors.size();i++){
+    for(size_t i=0;i<test_k_neighbors.size();i++){
         Z2<K>tmp=reveal_one_num_to(share_k_neighbors[i],1);
         if(playerno==1){
             std::cout<<tmp<<" == "<<test_k_neighbors[i]<<endl;
@@ -1322,7 +1087,7 @@ void KNN_party_base::LabelCompute_test()
     }
     vector<Z2<K>>cmp_res_vec(cmp_vec_idx.size());
     compare_in_vec(share_k_neighbors,cmp_vec_idx,cmp_res_vec,true);
-    for(int i=0;i<cmp_res_vec.size()/2;i++){
+    for(size_t i=0;i<cmp_res_vec.size()/2;i++){
         cmp_2d_vec_res[cmp_vec_idx[i<<1]][cmp_vec_idx[(i<<1)+1]]=Z2<K>(m_playerno)-cmp_res_vec[i<<1];
     }
 
@@ -1403,12 +1168,12 @@ void KNN_party_base::test_cmp()
         m_player->send(os);
     }else{
         m_player->receive(os);
-        for(int i=0;i<share_test_k.size();i++){
+        for(size_t i=0;i<share_test_k.size();i++){
             share_test_k[i].unpack(os);
         }
     }
     
-    for(int i=0;i<test_vec.size();i++){
+    for(size_t i=0;i<test_vec.size();i++){
         Z2<K>tmp=reveal_one_num_to(share_test_k[i],1);
         if(playerno==1){
             std::cout<<tmp<<" == "<<test_vec[i]<<endl;

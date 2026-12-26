@@ -5,7 +5,7 @@ TAG=${1:-LAN}
 
 # 自动创建对应实验结果目录
 OUT_DIR="./KNN-experiment-res-${TAG}"
-mkdir -p "$OUT_DIR"
+mkdir -p "$OUT_DIR" || exit 1
 
 # 需要运行的协议；默认只跑 OHeapKNN
 # 如需运行其他版本，可改为：
@@ -18,18 +18,21 @@ echo "实验组: ${TAG}"
 echo "结果目录: ${OUT_DIR}"
 echo "======================================"
 
-# 第一步：清理并编译
-make clean
+# 第一步：编译并检查两方测试材料
 
 for PROTOCOL in "${PROTOCOLS[@]}"; do
     echo "开始编译 ${PROTOCOL}..."
 
-    if ! make -j8 "${PROTOCOL}.x" > /dev/null 2>&1; then
+    if ! make -j8 "${PROTOCOL}.x"; then
         echo "${PROTOCOL} 编译失败，退出脚本。"
         exit 1
     fi
 
-    echo "${PROTOCOL} 编译完成！"
+    if ! "./$PROTOCOL.x" --check-test-dcf; then
+        echo "请检查两方 DCF 测试材料，生成步骤见 README。" >&2
+        exit 1
+    fi
+    echo "$PROTOCOL 编译完成！"
 done
 
 # 第二步：依次运行协议

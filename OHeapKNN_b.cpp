@@ -18,6 +18,7 @@
 
 
 #include <iostream>
+#include <stdexcept>
 #include <random>
 #include <chrono>
 #include <queue>
@@ -37,10 +38,8 @@
 using namespace std;
 void test_Z2();
 const int K=64;// Ring size
-// Implementation note: this release fixes k = 5 and does not implement
-// the k = 1,2 sequential-CompareSwap case mentioned in the paper; only
-// the k >= 3 path used by the experiments is implemented.
-const int k_const=5;// k value in KNN 
+const int k_const = 5;
+static_assert(k_const > 0, "k must be positive");
 
 string dataset_name;
 string dir;
@@ -299,6 +298,8 @@ struct DistanceIndex{
 void KNN_party_OHeapKNN_b::run()
 {
     read_meta_and_P0_sample_P1_query();
+    if (k_const > num_train_data)
+        throw std::invalid_argument("k exceeds the number of training records");
     std::cout<<"sample size:"<<num_train_data<<std::endl;
     std::cout<<"test size:"<<num_test_data<<std::endl;
     std::cout<<"Feature size:"<<num_features<<std::endl;
@@ -311,104 +312,88 @@ void KNN_party_OHeapKNN_b::run()
     timer.start(m_player->total_comm());
 
     player->VirtualTwoPartyPlayer_Round=0;
-   for(int i=0;i<num_train_data;++i)
-            m_ESD_vec[i][1]=m_train_label_additive_share_vec[i];
+    for (int i = 0; i < num_train_data; ++i)
+        m_ESD_vec[i][1] = m_train_label_additive_share_vec[i];
 
-    
-
-    int right_prediction_cnt=0;
-    for(int idx=0;idx<num_test_data;++idx)
-    {
-        
+    int right_prediction_cnt = 0;
+    for (int idx = 0; idx < num_test_data; ++idx) {
         compute_ESD_for_one_query(idx);
-	for(int i=1;i<=k_const;i++)heap[i]={m_ESD_vec[i-1][0],m_ESD_vec[i-1][1]};
-      	for(int i=(k_const>>1);i;--i)down(i);
-        
-	int j=k_const;
-	heap[0]={m_ESD_vec[j][0],m_ESD_vec[j][1]};
-	vector<int>temp;
-	Z2<K>t;
-	octetStream os;
-	temp.emplace_back(0);
-	int gs=num_train_data-1;
-    while(temp.size()){
-       vector<Z2<K>>compare_res;
-       vector<int>flag(k_const+1,-1),compare_idx;
-        for(short i=0;i<temp.size();++i){
-            if(temp[i])compare_idx.emplace_back(temp[i]),compare_idx.emplace_back(temp[i]<<1);
+        for (int i = 1; i <= k_const; ++i)
+            heap[i] = m_ESD_vec[i - 1];
+        for (int i = k_const / 2; i > 0; --i)
+            down(i);
+
+        // Slot 0 holds the next candidate. For k == n the heap is complete.
+        int next = k_const;
+        vector<int> active;
+        if (next < num_train_data) {
+            heap[0] = m_ESD_vec[next++];
+            active.push_back(0);
         }
-        if(compare_idx.size()){
-            compare_res.resize(compare_idx.size());
-            compare_in_vec(heap,compare_idx,compare_res,0);
-            for(short i=0;i<compare_res.size();i+=2){
-               compare_res[i].pack(os);
-            }
-            m_player->send(os);
-            m_player->receive(os);
-            
-            for(int i=0;i<compare_idx.size();i+=2){
-            t.unpack(os);
-                if(t+compare_res[i>>1]==1){
-                    swap(heap[compare_idx[i]],heap[compare_idx[i+1]]);
-                    flag[compare_idx[i]]=1;
+
+        octetStream os;
+        while (!active.empty()) {
+            vector<int> descend(k_const + 1, 0);
+            vector<int> indices;
+            vector<Z2<K>> results;
+            // Compare left children first, then right children using the updated parents.
+            for (int side : {0, 1}) {
+                indices.clear();
+                for (int parent : active) {
+                    const int child = 2 * parent + side;
+                    if (child == 0 || child > k_const)
+                        continue;
+                    indices.push_back(parent);
+                    indices.push_back(child);
                 }
-            }
-            compare_idx.clear();
-            os.clear();
-        }
-        for(short i=0;i<temp.size();++i){
-            if((temp[i]<<1)<k_const)compare_idx.emplace_back(temp[i]),compare_idx.emplace_back(temp[i]<<1|1);
-        }
-        if(compare_idx.size()){
-            compare_res.resize(compare_idx.size());
-            compare_in_vec(heap,compare_idx,compare_res,0);
-            for(short i=0;i<compare_res.size();i+=2){
-               compare_res[i].pack(os);
-            }
-            m_player->send(os);
-            m_player->receive(os);
-            for(short i=0;i<compare_idx.size();i+=2){
-            t.unpack(os);
-                if(t+compare_res[i>>1]==1){
-                    swap(heap[compare_idx[i]],heap[compare_idx[i+1]]);
-                    if(flag[compare_idx[i]]==1)swap(heap[compare_idx[i]<<1],heap[compare_idx[i+1]]);
-                    flag[compare_idx[i]]=0;
+                if (indices.empty())
+                    continue;
+
+                results.resize(indices.size());
+                compare_in_vec(heap, indices, results, false);
+                // Each share is duplicated at 2j and 2j+1. Send and open the same slot.
+                for (size_t i = 0; i < indices.size(); i += 2)
+                    results[i].pack(os);
+                m_player->send(os);
+                m_player->receive(os);
+                for (size_t i = 0; i < indices.size(); i += 2) {
+                    Z2<K> peer;
+                    peer.unpack(os);
+                    if (results[i] + peer == 1) {
+                        const int parent = indices[i], child = indices[i + 1];
+                        swap(heap[parent], heap[child]);
+                        // If both children won, restore the original left child.
+                        if (descend[parent] != 0)
+                            swap(heap[descend[parent]], heap[child]);
+                        descend[parent] = child;
+                    }
                 }
+                os.clear();
             }
-            compare_idx.clear();
-            os.clear();
+
+            vector<int> pending;
+            // A new candidate can start once the root is free.
+            if (next < num_train_data && (descend[0] == 0 || k_const == 1)) {
+                heap[0] = m_ESD_vec[next++];
+                pending.push_back(0);
+            }
+            for (int parent : active) {
+                const int child = descend[parent];
+                if (child != 0 && child <= k_const / 2)
+                    pending.push_back(child);
+            }
+            active.swap(pending);
         }
-        vector<int>temp2;
-        if(((temp[0]==0&&flag[0]==-1)||temp[0]!=0)&&j<gs){
-        ++j;
-            heap[0]={m_ESD_vec[j][0],m_ESD_vec[j][1]};
-            temp2.emplace_back(0);
-        }
-        for(short i=0;i<temp.size();++i){
-            if(flag[temp[i]]==1&&(temp[i]<<2)<=k_const)temp2.emplace_back(temp[i]<<1);
-            if(flag[temp[i]]==0&&(temp[i]<<2)+2<=k_const)temp2.emplace_back(temp[i]<<1|1);
+
+        vector<Z2<K>> shares_selected_k;
+        for (int i = 1; i <= k_const; ++i)
+            shares_selected_k.emplace_back(heap[i][1]);
+        this->label_compute(shares_selected_k, m_shared_label_list_count_array);
+        top_1(m_shared_label_list_count_array, k_const);
+        Z2<K> predicted_label = reveal_one_num_to(m_shared_label_list_count_array[0][1], 1);
+        if (m_playerno && Z2<K>(m_test[idx]->label) == predicted_label)
+            ++right_prediction_cnt;
     }
-    temp=temp2;
-     
-}
-
-           vector<Z2<K>>shares_selected_k;
-        for(int i=1;i<=k_const;++i){
-        shares_selected_k.emplace_back(heap[i][1]);
-        }
-        
-           this->label_compute(shares_selected_k,m_shared_label_list_count_array);
-        top_1(m_shared_label_list_count_array,k_const);
-        Z2<K>predicted_label=reveal_one_num_to(m_shared_label_list_count_array[0][1],1); 
-
-
-       if(m_playerno)
-       {
-     	
-           if(Z2<K>(m_test[idx]->label)==predicted_label)
-               right_prediction_cnt++;
-        }
-        }
 
     if(m_playerno==1)std::cout<<"\nPrediction accuracy : "<<double(right_prediction_cnt)/(double)num_test_data<<endl;
 
@@ -431,36 +416,37 @@ void KNN_party_OHeapKNN_b::run()
 // and is realized within the Garnet framework.
 void KNN_party_base::label_compute(vector<Z2<K>>&share_k_neighbors, vector<array<Z2<K>,2>>&label_list_count_array)
 {
-    label_list_count_array.resize(k_const);
-    vector<vector<Z2<K>>> cmp_2d_vec_res(k_const,vector<Z2<K>>(k_const));
-    vector<int>cmp_vec_idx;
-    for(short i=0;i<k_const;++i){
-        for(short j=0;j<k_const;++j){
+    // The voting batch contains k*k ordered comparisons.
+    const size_t k = k_const;
+    label_list_count_array.resize(k);
+    vector<vector<Z2<K>>> cmp_2d_vec_res(k, vector<Z2<K>>(k));
+    vector<int> cmp_vec_idx;
+    cmp_vec_idx.reserve(2 * k * k);
+    for (size_t i = 0; i < k; ++i) {
+        for (size_t j = 0; j < k; ++j) {
             cmp_vec_idx.emplace_back(i);
             cmp_vec_idx.emplace_back(j);
         }
     }
     vector<Z2<K>>cmp_res_vec(cmp_vec_idx.size());
     compare_in_vec(share_k_neighbors,cmp_vec_idx,cmp_res_vec,true);
-    int g =cmp_res_vec.size()>>1;
-    for(short i=0;i<g;++i){
-        cmp_2d_vec_res[cmp_vec_idx[i<<1]][cmp_vec_idx[(i<<1)+1]]=Z2<K>(m_playerno)-cmp_res_vec[i<<1];
+    for (size_t i = 0; i < cmp_res_vec.size(); i += 2) {
+        cmp_2d_vec_res[cmp_vec_idx[i]][cmp_vec_idx[i + 1]] = Z2<K>(m_playerno) - cmp_res_vec[i];
     }
 
-    vector<Z2<K>>v1(k_const*k_const),v2(k_const*k_const),res(k_const*k_const);
-    for(short i=0;i<k_const;++i){
-        for(short j=0;j<k_const;++j){
-            v1[i*k_const+j]=cmp_2d_vec_res[i][j];
-            v2[i*k_const+j]=cmp_2d_vec_res[j][i];
+    vector<Z2<K>> v1(k * k), v2(k * k), res(k * k);
+    for (size_t i = 0; i < k; ++i) {
+        for (size_t j = 0; j < k; ++j) {
+            v1[i*k+j]=cmp_2d_vec_res[i][j];
+            v2[i*k+j]=cmp_2d_vec_res[j][i];
         }
     }
     mul_vector_additive(v1,v2,res,false);
 
-    // vector<array<Z2<K>,2>>label_list_count_array(k_const);
-    for(short i=0;i<k_const;++i){
+    for (size_t i = 0; i < k; ++i) {
         Z2<K>tmp(0);
-        for(short j=0;j<k_const;++j){
-            tmp+=res[i*k_const+j];
+        for (size_t j = 0; j < k; ++j) {
+            tmp+=res[i*k+j];
         }
         label_list_count_array[i]={tmp,share_k_neighbors[i]};
     }
@@ -503,19 +489,19 @@ void KNN_party_base::compare_in_vec(vector<Z2<K>>&shares,const vector<int>compar
     r.close();
     SignedZ2<K>alpha_share=(SignedZ2<K>)r_tmp;
     // cout<<"\n bigint:"<<r_tmp<<"  Z2<K>: " << alpha_share<<endl;
-    int size_res=compare_idx_vec.size()/2;
+    const size_t size_res = compare_idx_vec.size() / 2;
 
     vector<SignedZ2<K>>compare_res_t(compare_res.size());
     if(greater_than)
     {
-        for(short i=0;i<size_res;i++)
+        for(size_t i=0;i<size_res;i++)
         {
             compare_res_t[i]=SignedZ2<K>(shares[compare_idx_vec[(i<<1)+1]])-SignedZ2<K>(shares[compare_idx_vec[i<<1]])+alpha_share;
             //  cout<<reveal_one_num_to(shares[compare_idx_vec[2*i]],0)<<" "<<reveal_one_num_to(shares[compare_idx_vec[2*i+1]],0)<<endl;
         }
     }
     else{
-        for(short i=0;i<size_res;i++)
+        for(size_t i=0;i<size_res;i++)
         {
             compare_res_t[i]=SignedZ2<K>(shares[compare_idx_vec[i<<1]])-SignedZ2<K>(shares[compare_idx_vec[(i<<1)+1]])+alpha_share;
             //  cout<<reveal_one_num_to(shares[compare_idx_vec[2*i]],0)<<" "<<reveal_one_num_to(shares[compare_idx_vec[2*i+1]],0)<<endl;
@@ -526,17 +512,17 @@ void KNN_party_base::compare_in_vec(vector<Z2<K>>&shares,const vector<int>compar
     vector<SignedZ2<K>>tmp_res(size_res);
 
     octetStream send_os,receive_os;
-    for(short i=0;i<size_res;i++)compare_res_t[i].pack(send_os);
+    for(size_t i=0;i<size_res;i++)compare_res_t[i].pack(send_os);
     player->send(send_os);
     player->receive(receive_os);
-    for(short i=0;i<size_res;i++)
+    for(size_t i=0;i<size_res;i++)
     {
         SignedZ2<K>ttmp;
         ttmp.unpack(receive_os);
         tmp_res[i]=compare_res_t[i]+ttmp;
     }
 
-    for(short i=0;i<size_res;i++)
+    for(size_t i=0;i<size_res;i++)
     {
         bigint dcf_res_u, dcf_res_v, dcf_res, dcf_res_reveal;
         SignedZ2<K> dcf_u,dcf_v;
@@ -578,20 +564,20 @@ void KNN_party_base::compare_in_vec(vector<array<Z2<K>,2>>&shares,const vector<i
     r.close();
     SignedZ2<K>alpha_share=(SignedZ2<K>)r_tmp;
     // cout<<"\n bigint:"<<r_tmp<<"  Z2<K>: " << alpha_share<<endl;
-    int size_res=compare_idx_vec.size()>>1;
+    const size_t size_res = compare_idx_vec.size() / 2;
 
 
     vector<SignedZ2<K>>compare_res_t(compare_res.size());
     if(greater_than)
     {
-        for(short i=0;i<size_res;++i)
+        for(size_t i=0;i<size_res;++i)
         {
             compare_res_t[i]=SignedZ2<K>(shares[compare_idx_vec[(i<<1)+1]][0])-SignedZ2<K>(shares[compare_idx_vec[i<<1]][0])+alpha_share;
             //  cout<<reveal_one_num_to(shares[compare_idx_vec[2*i]],0)<<" "<<reveal_one_num_to(shares[compare_idx_vec[2*i+1]],0)<<endl;
         }
     }
     else{
-        for(short i=0;i<size_res;++i)
+        for(size_t i=0;i<size_res;++i)
         {
             compare_res_t[i]=SignedZ2<K>(shares[compare_idx_vec[i<<1]][0])-SignedZ2<K>(shares[compare_idx_vec[(i<<1)+1]][0])+alpha_share;
             //  cout<<reveal_one_num_to(shares[compare_idx_vec[2*i]],0)<<" "<<reveal_one_num_to(shares[compare_idx_vec[2*i+1]],0)<<endl;
@@ -603,17 +589,17 @@ void KNN_party_base::compare_in_vec(vector<array<Z2<K>,2>>&shares,const vector<i
     vector<SignedZ2<K>>tmp_res(size_res);
 
     octetStream send_os,receive_os;
-    for(short i=0;i<size_res;++i)compare_res_t[i].pack(send_os);
+    for(size_t i=0;i<size_res;++i)compare_res_t[i].pack(send_os);
     player->send(send_os);
     player->receive(receive_os);
-    for(short i=0;i<size_res;++i)
+    for(size_t i=0;i<size_res;++i)
     {
         SignedZ2<K>ttmp;
         ttmp.unpack(receive_os);
         tmp_res[i]=compare_res_t[i]+ttmp;
     }
 
-    for(short i=0;i<size_res;++i)
+    for(size_t i=0;i<size_res;++i)
     {
         bigint dcf_res_u, dcf_res_v, dcf_res, dcf_res_reveal;
         SignedZ2<K> dcf_u,dcf_v;
@@ -701,26 +687,25 @@ void KNN_party_base::SS_scalar(vector<Z2<K>>&shares,int first_idx,int second_idx
 void KNN_party_base::SS_vec( vector<array<Z2<K>,2>>&shares,const vector<int>compare_idx_vec,const vector<Z2<K>>compare_res)
 {
     assert(compare_idx_vec.size()&&compare_idx_vec.size()==compare_res.size());
-    int size_of_cur_cmp=compare_idx_vec.size();
+    const size_t size_of_cur_cmp = compare_idx_vec.size();
     vector<Z2<K>>tmp_ss;
-    for(short i=0;i<size_of_cur_cmp;++i)tmp_ss.emplace_back(shares[compare_idx_vec[i]][0]);
-    for(short i=0;i<size_of_cur_cmp;++i)tmp_ss.emplace_back(shares[compare_idx_vec[i]][1]);
+    for(size_t i=0;i<size_of_cur_cmp;++i)tmp_ss.emplace_back(shares[compare_idx_vec[i]][0]);
+    for(size_t i=0;i<size_of_cur_cmp;++i)tmp_ss.emplace_back(shares[compare_idx_vec[i]][1]);
     vector<Z2<K>>tmp_res(size_of_cur_cmp<<1);//The first half stores multiplication results for x, and the second half stores multiplication results for labels
     mul_vector_additive(tmp_ss,compare_res,tmp_res,true);
-    int h=size_of_cur_cmp>>1;
-    for(short i=0;i<h;++i)
+    const size_t h = size_of_cur_cmp / 2;
+    for(size_t i=0;i<h;++i)
     {
         tmp_ss[i<<1]=tmp_ss[i<<1]-tmp_res[i<<1]+tmp_res[(i<<1)+1]; //If comparison result is x1 > x2 -> 1, the order becomes [x_min, x_max]
         tmp_ss[(i<<1)+1]=tmp_ss[(i<<1)+1] + tmp_res[i<<1]-tmp_res[(i<<1)+1];
     }
-    for(short i=0;i<size_of_cur_cmp;++i)shares[compare_idx_vec[i]][0]=tmp_ss[i];
-    h=size_of_cur_cmp>>1;
-    for(short i=0;i<h;++i)//tmp_ss stores values collected from shares according to compare_idx_vec, and tmp_res stores comparison results; both have twice the comparison length
+    for(size_t i=0;i<size_of_cur_cmp;++i)shares[compare_idx_vec[i]][0]=tmp_ss[i];
+    for(size_t i=0;i<h;++i)//tmp_ss stores values collected from shares according to compare_idx_vec, and tmp_res stores comparison results; both have twice the comparison length
     {
         tmp_ss[(i<<1)+size_of_cur_cmp]=tmp_ss[(i<<1)+size_of_cur_cmp]-tmp_res[(i<<1)+size_of_cur_cmp]+tmp_res[(i<<1)+1+size_of_cur_cmp];
         tmp_ss[(i<<1)+1+size_of_cur_cmp]=tmp_ss[(i<<1)+1+size_of_cur_cmp] + tmp_res[(i<<1)+size_of_cur_cmp]-tmp_res[(i<<1)+1+size_of_cur_cmp];
     }
-    for(short i=0;i<size_of_cur_cmp;++i)shares[compare_idx_vec[i]][1]=tmp_ss[i+size_of_cur_cmp];
+    for(size_t i=0;i<size_of_cur_cmp;++i)shares[compare_idx_vec[i]][1]=tmp_ss[i+size_of_cur_cmp];
 }
 
 
@@ -751,13 +736,13 @@ void KNN_party_base::mul_vector_additive( vector<Z2<K>>v1 , vector<Z2<K>>v2 , ve
         assert(v1.size()==v2.size()*2&&v1.size()==res.size());
         Z2<K>a(0),b(0),c(0);
         octetStream send_os,receive_os;
-        int half_size=v2.size();
-        for(short i=0;i<half_size;++i)
+        const size_t half_size = v2.size();
+        for(size_t i=0;i<half_size;++i)
         {
             (v1[i]-a).pack(send_os);
             (v2[i]-b).pack(send_os);
         }
-        for(short i=0;i<half_size;++i)
+        for(size_t i=0;i<half_size;++i)
         {
             (v1[i+half_size]-a).pack(send_os);
             (v2[i]-b).pack(send_os);
@@ -765,14 +750,14 @@ void KNN_party_base::mul_vector_additive( vector<Z2<K>>v1 , vector<Z2<K>>v2 , ve
         player->send(send_os);
         player->receive(receive_os);
         vector<Z2<K>>tmp(v1.size()<<1);
-        for(short i=0;i<half_size;++i)
+        for(size_t i=0;i<half_size;++i)
         {
             tmp[i<<1].unpack(receive_os);
             tmp[(i<<1)+1].unpack(receive_os);
             tmp[i<<1]=tmp[i<<1]+v1[i]-a;
             tmp[(i<<1)+1]= tmp[(i<<1)+1]+v2[i]-b;
         }
-        for(short i=0;i<half_size;++i)
+        for(size_t i=0;i<half_size;++i)
         {   
             Z2<K>e=tmp[i<<1];
             Z2<K>f=tmp[(i<<1)+1];
@@ -782,14 +767,14 @@ void KNN_party_base::mul_vector_additive( vector<Z2<K>>v1 , vector<Z2<K>>v2 , ve
             res[i]=r;
         }
 
-        for(short i=0;i<half_size;++i)
+        for(size_t i=0;i<half_size;++i)
         {
             tmp[i<<1].unpack(receive_os);
             tmp[(i<<1)+1].unpack(receive_os);
             tmp[i<<1]=tmp[i<<1]+v1[i+half_size]-a;
             tmp[(i<<1)+1]= tmp[(i<<1)+1]+v2[i]-b;
         }
-        for(short i=0;i<half_size;++i)
+        for(size_t i=0;i<half_size;++i)
         {   
             Z2<K>e=tmp[i<<1];
             Z2<K>f=tmp[(i<<1)+1];
@@ -805,7 +790,7 @@ void KNN_party_base::mul_vector_additive( vector<Z2<K>>v1 , vector<Z2<K>>v2 , ve
         assert(v1.size()==v2.size());
         Z2<K>a(0),b(0),c(0);
         octetStream send_os,receive_os;
-        for(short i=0;i<(int)v1.size();++i)
+        for(size_t i=0;i<v1.size();++i)
         {
             (v1[i]-a).pack(send_os);
             (v2[i]-b).pack(send_os);
@@ -813,14 +798,14 @@ void KNN_party_base::mul_vector_additive( vector<Z2<K>>v1 , vector<Z2<K>>v2 , ve
         player->send(send_os);
         player->receive(receive_os);
         vector<Z2<K>>tmp(v1.size()<<1);
-        for(short i=0;i<(int)v1.size();++i)
+        for(size_t i=0;i<v1.size();++i)
         {
             tmp[i<<1].unpack(receive_os);
             tmp[(i<<1)+1].unpack(receive_os);
             tmp[i<<1]=tmp[i<<1]+v1[i]-a;
             tmp[(i<<1)+1]= tmp[(i<<1)+1]+v2[i]-b;
         }
-        for(short i=0;i<(int)v1.size();++i)
+        for(size_t i=0;i<v1.size();++i)
         {   
             Z2<K>&e=tmp[i<<1];
             Z2<K>&f=tmp[(i<<1)+1];
@@ -886,16 +871,16 @@ void KNN_party_OHeapKNN_b::compute_ESD_for_one_query(int idx_of_test)
     // cout<<"Enter compute_ESD_for_one_query"<<endl;
      if(int(m_ESD_vec.size())!=num_train_data)
         m_ESD_vec.resize(num_train_data);
-    std::vector<Z2<K>> Z(num_train_data * num_features,Z2<K>(0));
+    std::vector<Z2<K>> Z(static_cast<size_t>(num_train_data) * num_features, Z2<K>(0));
     Z2<K>r(0),r_square(0),tmp(0);//Initialized to 0 by default
 
     octetStream send_os,receive_os;
-     int base =0;
-    for(short i=0;i<num_train_data;++i,base+=num_features)
+    size_t base = 0;
+    for(int i=0;i<num_train_data;++i,base+=num_features)
     {
     std::vector<Z2<K>>& train_row = m_train_additive_share_vec[i];
     std::vector<Z2<K>>& test_row  = m_test_additive_share_vec[idx_of_test];
-    for(short j = 0; j < num_features; ++j){
+    for(int j = 0; j < num_features; ++j){
         Z[base + j] = train_row[j] - test_row[j] + r;
         Z[base + j].pack(send_os);
     }
@@ -904,16 +889,16 @@ void KNN_party_OHeapKNN_b::compute_ESD_for_one_query(int idx_of_test)
 
     m_player->receive(receive_os);
     base=0;
-    for(short i=0;i<num_train_data;++i,base+=num_features)
+    for(int i=0;i<num_train_data;++i,base+=num_features)
     {	
-        for(short j(0);j<num_features;++j)
+        for(int j(0);j<num_features;++j)
         {
             tmp.unpack(receive_os);
             Z[base + j] =Z[base + j]+  tmp ;
         }
     }
     base=0;
-    for(short i=0;i<num_train_data;++i,base+=num_features)
+    for(int i=0;i<num_train_data;++i,base+=num_features)
     {
         tmp=Z2<K>(0); 
         for( int j(0);j<num_features;++j)
@@ -966,9 +951,9 @@ void KNN_party_OHeapKNN_b::test_additive_share_all_data_function()
 void KNN_party_base::read_meta_and_P0_sample_P1_query()
 {
     std::ifstream meta_file ("Player-Data/Knn-Data/"+dir+dataset_name+"-data/Knn-meta");
-    meta_file >> num_features;// Number of features
-    meta_file >> num_train_data;
-    meta_file >> num_test_data;
+    if (!(meta_file >> num_features >> num_train_data >> num_test_data) ||
+        num_features <= 0 || num_train_data <= 0 || num_test_data <= 0)
+        throw std::runtime_error("Missing or invalid Knn-meta");
     meta_file.close();
     if(playerno==0)
     {

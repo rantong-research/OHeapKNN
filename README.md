@@ -21,7 +21,7 @@ STDS performs `nk` CompareSwap operations. It batches operations on disjoint nod
 
 Each variant has its own deterministic sequential plaintext reference.
 
-- **PPHS** builds a max-heap from the first `k` records using bottom-up sift-down. When both children have the same distance, it prefers the left child. It processes the remaining records in input order.
+- **PPHS** builds a max-heap from the first `k` records using bottom-up sift-down. When both children have the same distance, it prefers the left child. It processes the remaining records in input order. Both PPHS and the sequential heap replace the root only when the incoming distance is strictly smaller.
 - **STDS** starts with `k` dummy entries whose distances exceed all valid distances. It inserts all `n` records in input order, visiting each child in increasing heap-index order. CompareSwap leaves equal-distance records in place.
 - **Voting** processes labels in ascending final heap-index order. When several labels have the highest frequency, the first such label wins.
 
@@ -95,7 +95,7 @@ The paper outlines two further selection optimizations. When `n` is much larger 
 
 **Prototype scope.** The example programs use test values for random pairs and multiplication triples. Party 1 reconstructs predictions to measure accuracy. The paper's security guarantees apply to the specified protocols with fresh preprocessing and reconstruction by the query user. Use public or synthetic data for these examples.
 
-The paper defines sequential STDS for `k = 1, 2`. The STDS example in this repository runs the pipelined case (`k ≥ 3`). For the PPHS example, choose `k < n` because the program reads a record after constructing the initial heap.
+The paper defines sequential STDS for `k = 1, 2`. The STDS example in this repository runs the pipelined case (`k ≥ 3`). The PPHS and sequential heap examples accept `1 ≤ k ≤ n`. When `k = n`, they vote on the initial heap without reading another record.
 
 ## Dependencies
 
@@ -291,7 +291,20 @@ vector<string> dataset_name_list = {"iris"};
 
 To run another dataset, update `dir` and `dataset_name_list` in all three `.cpp` files, then place its files under the matching `Player-Data/Knn-Data/<dir>/<dataset>-data/` directory. If the offline generator is also used, keep its `dataset_name` and paths consistent.
 
-### 10. Troubleshooting
+### 10. Regression cases for the explicit heaps
+
+For `OHeapKNN_b` and `Heap_based`, set `k_const` and rebuild both binaries. Each row below is a separate one-dimensional dataset with query `0`. Record IDs start at 1 in training order. The heap column gives the expected IDs in heap-index order for debugging. Use the last column as the test label to check the reported accuracy.
+
+| Case | k | Training features | Training labels | Heap IDs | Prediction |
+|---|---:|---|---|---|---:|
+| Equal distance at the root | 5 | 2 0 2 0 2 2 | 2 4 6 8 10 12 | 1 5 3 4 2 | 2 |
+| Parallel right-child comparisons | 5 | 2 2 0 0 2 0 0 | 2 4 6 8 10 12 14 | 5 7 3 4 6 | 10 |
+| Parallel left-child comparisons | 8 | 2 2 0 2 0 0 0 2 0 0 | 0 0 2 0 4 6 8 2 10 4 | 4 8 3 10 5 6 7 9 | 2 |
+| Single neighbor | 1 | 4 2 0 0 | 2 4 6 8 | 3 | 6 |
+
+For a large voting batch, set `n = k = 200` or `500`. Use all-zero features and assign label `2` to the first half and `4` to the rest. The initial heap stays in input order, so the expected prediction is `2`. These cases exercise 40,000 and 250,000 ordered comparisons, respectively.
+
+### 11. Troubleshooting
 
 - `Knn-meta file Not Exist!`: the dataset is missing, or `knn-party-offline.cpp` still points to `chronic`. Check the path.
 - `Player-Data/2-fss/r0` is missing: copy the keys as shown in step 5.

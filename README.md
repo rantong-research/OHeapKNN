@@ -82,7 +82,7 @@ Each server runs online classification in a single thread. Online runtimes inclu
 
 Secure execution requires fresh preprocessing material for each operation. Across all online runtime benchmarks, we used fixed distributed comparison function (DCF) test keys and masks and zero-valued placeholders for Beaver triples and random pairs, as applicable.
 
-For `n` records with `m` features each, secure squared distance computation requires `nm` fresh random pairs per query. The RPG benchmark uses an optimized implementation based on Intel IPCL v2.0.0 and OpenSSL, with a 2,048-bit Paillier modulus and up to four OpenMP threads per server. We report wall-clock time at `S0` and the combined volume of data sent by both servers.
+For `n` records with `m` features each, secure squared distance computation requires `nm` fresh random pairs per query. The offline random pair generation (RPG) benchmark uses Intel IPCL v2.0.0 and OpenSSL, with a 2,048-bit Paillier modulus and up to four OpenMP threads per server. We report wall-clock time at `S0` and the combined volume of data sent by both servers.
 
 Separate benchmarks measure the time a trusted dealer takes to generate DCF keys and Beaver triples, excluding storage and delivery. At `n = 10,000` and `k = 10`, DCF key generation takes 7.284 s for STDS and 61.403 s for bitonic sorting, an 8.43× speedup. At `n = 1,000` and `k = 500`, the same step takes 36.881 s for STDS and 1.990 s for bitonic sorting.
 

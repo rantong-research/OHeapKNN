@@ -78,9 +78,11 @@ At `k = 10` and `k = 20`, OHeapKNN transmits less data than PSKC in 8 of the 12 
 
 ### Offline preprocessing
 
-The reported online measurements include schedule generation and exclude cryptographic preprocessing. For fixed `n` and `k`, the STDS schedule can be reused. Random pairs, distributed comparison function (DCF) keys and masks, and Beaver triples are single-use.
+Online classification uses one thread per server. Online timings include schedule generation and exclude cryptographic preprocessing. For fixed `n` and `k`, the STDS schedule can be reused. Random pairs, distributed comparison function (DCF) keys and masks, and Beaver triples are single-use.
 
-For `m` features, squared distance computation requires `nm` fresh random pairs per query. The paper reports a Paillier-based random-pair benchmark with a 2,048-bit modulus and separate measurements of DCF and Beaver-triple generation by a trusted dealer. The dealer timings exclude storage and delivery. At `n = 10,000` and `k = 10`, DCF key generation takes 7.284 s for STDS and 61.403 s for bitonic sorting, an 8.43× speedup. At `n = 1,000` and `k = 500`, the same step takes 36.881 s for STDS and 1.990 s for bitonic sorting.
+For `m` features, squared distance computation requires `nm` fresh random pairs per query. The offline random pair generation (RPG) benchmark uses the [Intel Paillier Cryptosystem Library (IPCL)](https://github.com/intel/pailliercryptolib) v2.0.0 with a 2,048-bit modulus and up to four OpenMP threads per server. We report wall-clock time at `S0` and the total bytes sent by both servers.
+
+Separate benchmarks measure the time a trusted dealer takes to generate DCF keys and Beaver triples, excluding storage and delivery. At `n = 10,000` and `k = 10`, DCF key generation takes 7.284 s for STDS and 61.403 s for bitonic sorting, an 8.43× speedup. At `n = 1,000` and `k = 500`, the same step takes 36.881 s for STDS and 1.990 s for bitonic sorting.
 
 ## Discussion and extensions
 

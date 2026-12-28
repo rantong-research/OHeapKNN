@@ -59,7 +59,7 @@ Across the reported comparisons with SecKNN and PSKC, OHeapKNN achieves **1.13×
 | Comparison | LAN speedup | WAN speedup | Round reduction factor |
 |---|---:|---:|---:|
 | OHeapKNN vs. SecKNN | 1.17×–1.69× | 1.54×–53.70× | 1.62×–65.54× |
-| OHeapKNN vs. PSKC | 1.13×–2.35× | 4.04×–136.75× | 4.11×–163.91× |
+| OHeapKNN vs. PSKC | 1.13×–2.95× | 4.04×–136.75× | 4.11×–163.91× |
 | OHeapKNN<sub>b</sub> vs. sequential heap | 1.02×–2.37× | 1.03×–2.56× | 1.03×–2.69× |
 
 The LAN speedups in the table summarize the six-dataset experiments in Fig. 3 and Table VI. For OHeapKNN<sub>b</sub>, the WAN speedups and round reduction factors are based on Table VI (`k = 15` and `k = 127`).

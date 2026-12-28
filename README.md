@@ -62,7 +62,7 @@ Across the reported comparisons with SecKNN and PSKC, OHeapKNN achieves **1.13×
 | OHeapKNN vs. PSKC | 1.13×–2.95× | 4.04×–136.75× | 4.11×–163.91× |
 | OHeapKNN<sub>b</sub> vs. sequential heap | 1.02×–2.37× | 1.03×–2.56× | 1.03×–2.69× |
 
-The LAN speedups in the table summarize the six-dataset experiments in Fig. 3 and Table VI. For OHeapKNN<sub>b</sub>, the WAN speedups and round reduction factors are based on Table VI (`k = 15` and `k = 127`).
+The LAN speedups include results from the six datasets in Fig. 3 and Table VI. The 2.95× LAN speedup over PSKC comes from the EEG experiment in Fig. 5(b) (`n = 10,000`, `k = 200`). For OHeapKNN<sub>b</sub>, we compute the WAN speedups and round reduction factors directly from the values in Table VI at `k = 15` and `k = 127`.
 
 At `k = 10` and `k = 20`, OHeapKNN transmits less data than PSKC in 8 of the 12 dataset/parameter combinations and up to 5.35% more data than SecKNN.
 
@@ -78,9 +78,11 @@ At `k = 10` and `k = 20`, OHeapKNN transmits less data than PSKC in 8 of the 12 
 
 ### Offline preprocessing
 
-Online classification uses one thread per server. Online timings include schedule generation and exclude cryptographic preprocessing. For fixed `n` and `k`, the STDS schedule can be reused. Random pairs, distributed comparison function (DCF) keys and masks, and Beaver triples are single-use.
+Each server runs online classification in a single thread. Online runtimes include STDS schedule generation and exclude cryptographic preprocessing. The public STDS schedule can be reused across queries with fixed `n` and `k`.
 
-For `m` features, squared distance computation requires `nm` fresh random pairs per query. The offline random pair generation (RPG) benchmark uses the [Intel Paillier Cryptosystem Library (IPCL)](https://github.com/intel/pailliercryptolib) v2.0.0 with a 2,048-bit modulus and up to four OpenMP threads per server. We report wall-clock time at `S0` and the total bytes sent by both servers.
+Secure execution requires fresh preprocessing material for each operation. Across all online runtime benchmarks, we used fixed distributed comparison function (DCF) test keys and masks and zero-valued placeholders for Beaver triples and random pairs, as applicable.
+
+For `n` records with `m` features each, secure squared distance computation requires `nm` fresh random pairs per query. We measured random pair generation (RPG) separately in an offline benchmark using the [Intel Paillier Cryptosystem Library (IPCL)](https://github.com/intel/pailliercryptolib) v2.0.0 with a 2,048-bit Paillier modulus and up to four OpenMP threads per server. We report wall-clock time at `S0` and the combined volume of data sent by both servers.
 
 Separate benchmarks measure the time a trusted dealer takes to generate DCF keys and Beaver triples, excluding storage and delivery. At `n = 10,000` and `k = 10`, DCF key generation takes 7.284 s for STDS and 61.403 s for bitonic sorting, an 8.43× speedup. At `n = 1,000` and `k = 500`, the same step takes 36.881 s for STDS and 1.990 s for bitonic sorting.
 
@@ -259,7 +261,9 @@ KNN-experiment-res-<TAG>/
 
 ### 8. Expected output
 
-The logs report elapsed time, communication rounds and the volume of data each party sends over the full test loop. Party 1 also reports prediction accuracy. The `Party Data sent` field measures one party’s outgoing traffic. For the total across both parties, sum their sent volumes for the same run.
+The logs cover the full test loop. Each party reports elapsed time, its round count and the volume of data it sends. Party 1 also reports prediction accuracy. To obtain the total communication volume, sum the `Party Data sent` values from both parties for the same run.
+
+Read `Total Round count` separately for each party. In the OHeapKNN example, P0 sends its final prediction share to P1 for the accuracy check. This one-way send adds one count per query to P0’s log.
 
 ```text
 Prediction accuracy : ...

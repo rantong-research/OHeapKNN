@@ -62,7 +62,7 @@ Across the reported comparisons with SecKNN and PSKC, OHeapKNN achieves **1.13×
 | OHeapKNN vs. PSKC | 1.13×–3.13× | 4.04×–136.75× | 4.11×–163.91× |
 | OHeapKNN<sub>b</sub> vs. sequential heap | 1.02×–2.37× | 1.03×–2.56× | 1.03×–2.69× |
 
-The LAN speedups include results from the six datasets in Fig. 3 and Table VI. The 3.13× LAN speedup over PSKC comes from the EEG experiment in Fig. 5(b) (`n = 10,000`, `k = 5`). For OHeapKNN<sub>b</sub>, we compute the WAN speedups and round reduction factors directly from the values in Table VI at `k = 15` and `k = 127`.
+The LAN speedups include results from the six datasets in Fig. 3 and Table VII. The 3.13× LAN speedup over PSKC comes from the EEG experiment in Fig. 5(b) (`n = 10,000`, `k = 5`). For OHeapKNN<sub>b</sub>, we compute the WAN speedups and round reduction factors directly from the values in Table VII at `k = 15` and `k = 127`.
 
 At `k = 10` and `k = 20`, OHeapKNN transmits less data than PSKC in 8 of the 12 dataset/parameter combinations and up to 5.35% more data than SecKNN.
 
